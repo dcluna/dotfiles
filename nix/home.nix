@@ -206,6 +206,7 @@ in
     # ".config/tmuxinator/emamux.yml".source = ~/dotfiles/.tmuxinator.emamux.yml;
     # ".newsboat/config".source = ~/dotfiles/newsboat/config;
     ".bin/eless".source = ~/.eless/eless;
+    ".bin/podman-localstack".source = ~/dotfiles/scripts/podman-localstack;
 
     ".rbenv" = {
       # source = pkgs.fetchFromGitHub {
