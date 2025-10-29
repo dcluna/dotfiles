@@ -65,6 +65,7 @@
        dotspacemacs-configuration-layers
        '(
          windows-scripts
+         terraform
          kubernetes
          ;; openai
          (elfeed :variables rmh-elfeed-org-files (list (expand-file-name "~/dotfiles/elfeed.org")))

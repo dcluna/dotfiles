@@ -8,8 +8,8 @@
   (unless (file-exists-p bootstrap-file)
     (with-current-buffer
         (url-retrieve-synchronously
-        "https://raw.githubusercontent.com/raxod502/straight.el/develop/install.el"
-        'silent 'inhibit-cookies)
+         "https://raw.githubusercontent.com/raxod502/straight.el/develop/install.el"
+         'silent 'inhibit-cookies)
       (goto-char (point-max))
       (eval-print-last-sexp)))
   (load bootstrap-file nil 'nomessage))
@@ -73,10 +73,10 @@
                           (vlf :type git :host github :repo "m00natic/vlfi")
                           evil-numbers
                           auto-minor-mode))
-                          ;; (helm-c-yasnippet :type git :host github :repo "dcluna/helm-c-yasnippet"
-                          ;;                   :branch "fix-helm-insert-on-region"
-                          ;;                   :upstream (:host github
-                          ;;                                    :repo "emacs-jp/helm-c-yasnippet"))
+;; (helm-c-yasnippet :type git :host github :repo "dcluna/helm-c-yasnippet"
+;;                   :branch "fix-helm-insert-on-region"
+;;                   :upstream (:host github
+;;                                    :repo "emacs-jp/helm-c-yasnippet"))
 (defun my-straight-installed-p (package)
   "Return non-nil if PACKAGE is installed by `straight'."
   (gethash (if (symbolp package) (symbol-name package) package) straight--recipe-cache))
@@ -140,30 +140,30 @@ call the original function `package-activate'."
 (defvar dcl/light-themes
   (dcl/shuffle
    '(mindre grey-paper cloud chyla brutalist berrys hima aircon acme twilight-bright hemisu-light apropospriate-light flatui
-                     kaolin-light kaolin-valley-light sanityinc-solarized-light sanityinc-tomorrow-day
-                     doom-tomorrow-day majapahit-light plan9 alect-light
-                     gruvbox-light-hard solarized-gruvbox-light moe-light mccarthy
-                     soft-stone tango-plus ;; avk-daylight
-                     spacemacs-light solarized-light eink leuven
-                     ritchie minimal-light doom-nord-light hydandata-light
-                     organic-green)))
+            kaolin-light kaolin-valley-light sanityinc-solarized-light sanityinc-tomorrow-day
+            doom-tomorrow-day majapahit-light plan9 alect-light
+            gruvbox-light-hard solarized-gruvbox-light moe-light mccarthy
+            soft-stone tango-plus ;; avk-daylight
+            spacemacs-light solarized-light eink leuven
+            ritchie minimal-light doom-nord-light hydandata-light
+            organic-green)))
 
 (defvar dcl/dark-themes
   (dcl/shuffle
    '( chyla-dark arjen-grey helix kaolin-dark kaolin-aurora kaolin-bubblegum kaolin-eclipse
-                 kaolin-temple kaolin-galaxy kaolin-ocean kaolin-valley-dark
-                 kaolin-mono-dark seti sanityinc-tomorrow-eighties sanityinc-tomorrow-bright
-                 sanityinc-tomorrow-blue sanityinc-tomorrow-night labburn sourcerer
-                 ;; avk-darkblue-white avk-darkblue-yellow
-                 hickey doom-wilmersdorf
-                 moe-dark doom-one granger dark-mint
-                 material heroku light-blue spacemacs-dark
-                 solarized-dark grayscale sunburn creamsody
-                 underwater monokai zenburn alect-dark-alt
-                 ample-zen badwolf birds-of-paradise-plus brin bubbleberry cherry-blossom atom-dark atom-one-dark
-                 creamsody cyberpunk clues
-                 darkmine deeper-blue farmhouse-dark gruvbox
-                 junio noctilux subatomic purple-haze github-modern tao-yin gotham)))
+      kaolin-temple kaolin-galaxy kaolin-ocean kaolin-valley-dark
+      kaolin-mono-dark seti sanityinc-tomorrow-eighties sanityinc-tomorrow-bright
+      sanityinc-tomorrow-blue sanityinc-tomorrow-night labburn sourcerer
+      ;; avk-darkblue-white avk-darkblue-yellow
+      hickey doom-wilmersdorf
+      moe-dark doom-one granger dark-mint
+      material heroku light-blue spacemacs-dark
+      solarized-dark grayscale sunburn creamsody
+      underwater monokai zenburn alect-dark-alt
+      ample-zen badwolf birds-of-paradise-plus brin bubbleberry cherry-blossom atom-dark atom-one-dark
+      creamsody cyberpunk clues
+      darkmine deeper-blue farmhouse-dark gruvbox
+      junio noctilux subatomic purple-haze github-modern tao-yin gotham)))
 
 
 (require 'dash)
@@ -190,6 +190,7 @@ call the original function `package-activate'."
    dotspacemacs-configuration-layers
    '(
      windows-scripts
+     terraform
      kubernetes
      ;; openai
      (elfeed :variables rmh-elfeed-org-files (list (expand-file-name "~/dotfiles/elfeed.org")))
@@ -254,8 +255,8 @@ call the original function `package-activate'."
      ;; (clojure :variables clojure-enable-fancify-symbols t)
      (colors :variables
              colors-colorize-identifiers 'all)
-             ;; colors-enable-nyan-cat-progress-bar (display-graphic-p)
-             ;; nyan-minimum-window-width 64)
+     ;; colors-enable-nyan-cat-progress-bar (display-graphic-p)
+     ;; nyan-minimum-window-width 64)
      theming
      themes-megapack
      common-lisp
@@ -423,7 +424,7 @@ call the original function `package-activate'."
                                        :upgrade 't)
                                       evil-embrace
                                       editorconfig)
-                                      ;; wsd-mode
+   ;; wsd-mode
 
 
    ;; A list of packages and/or extensions that will not be install and loaded.
@@ -613,8 +614,8 @@ user code."
     (add-to-list 'package-pinned-packages pinned-package-list))
   (setq package-archive-priorities '(("melpa"    . 5)
                                      ("jcs-elpa" . 0))))
-  ;; (add-to-list 'package-pinned-packages '(dash . "melpa-stable"))
-  ;; (add-to-list 'package-pinned-packages '(async . "melpa-stable"))
+;; (add-to-list 'package-pinned-packages '(dash . "melpa-stable"))
+;; (add-to-list 'package-pinned-packages '(async . "melpa-stable"))
 
 (defun dotspacemacs/user-config ()
   (load-file (expand-file-name "~/spacemacs-user-config.el")))
