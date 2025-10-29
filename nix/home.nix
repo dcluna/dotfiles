@@ -137,6 +137,7 @@ in
     pkgs.mergiraf
     pkgs.fzf
     pkgs.terraform
+    pkgs.terraform-local
     pkgs.localstack
   ] ++ lib.optionals (!pkgs.stdenv.isDarwin) [
     pkgs.rufo
