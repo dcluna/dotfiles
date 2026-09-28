@@ -28,7 +28,7 @@
                           agent-shell
                           shell-maker
                           acp
-                          (cond-let :host github :repo "tarsius/cond-let" :files ("*.el"))
+                          (cond-let :host github :repo "tarsius/cond-let")
                           eshell-atuin
                           (lem :fetcher codeberg :repo "martianh/lem.el" :files ("lisp/*.el"))
                           (elfeed-tube :host github :repo "karthink/elfeed-tube" :files ("*.el"))
