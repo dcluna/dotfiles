@@ -9,7 +9,8 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nixpkgs-tmux35a.url = "github:NixOS/nixpkgs/5b5b46259bef947314345ab3f702c56b7788cab8"; # NOTE: found via https://lazamar.co.uk/nix-versions/?channel=nixpkgs-25.05-darwin&package=tmux
-    jscpd.url = "github:kucherenko/jscpd";
+    # Newer revisions currently fail to compile their pulp dependency on aarch64-darwin.
+    jscpd.url = "github:kucherenko/jscpd/8d87895be0ba97f998dd907e15468349f011cdac";
   };
 
   outputs = { nixpkgs, home-manager, nixpkgs-tmux35a, jscpd, ... }:

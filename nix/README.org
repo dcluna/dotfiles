@@ -1,4 +1,13 @@
 * Nix
+** Home Manager
+
+   =ledger-autosync= is intentionally excluded from =home.packages=: Nixpkgs
+   removed it after dropping its =ofxclient= dependency.
+   The custom =oauth2c= derivation skips upstream checks because they call a
+   live OAuth service using a bundled mTLS certificate that expired.
+   The =jscpd= flake input is pinned because newer revisions fail to compile
+   their =pulp= dependency on aarch64-darwin.
+
 ** JS packages
 
    See https://code-notes.jhuizy.com/add-custom-npm-to-home-manager/

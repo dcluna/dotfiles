@@ -29,6 +29,9 @@ let
     };
 
     vendorHash = "sha256-ivxir80E7Gs/oYJ2BkVHyT3xw0aUI837pD7b1D5v5eE=";
+
+    # Upstream checks call a live OAuth service with an expired bundled mTLS certificate.
+    doCheck = false;
   };
 in
 {
@@ -38,7 +41,7 @@ in
   # home.username = "dcluna";
   # home.homeDirectory = "/Users/danielluna";
   # home.homeDirectory = "/home/daniel.luna";
-  home.homeDirectory = if pkgs.stdenv.isDarwin then "/Users/${config.home.username}" else "/home/${config.home.username}";
+  home.homeDirectory = if pkgs.stdenv.hostPlatform.isDarwin then "/Users/${config.home.username}" else "/home/${config.home.username}";
 
   # This value determines the Home Manager release that your configuration is
   # compatible with. This helps avoid breakage when a new Home Manager release
@@ -62,7 +65,6 @@ in
     # pkgs.gnupg
     # pkgs.pgmetrics
     # pkgs.spotify-tui
-    pkgs.ledger-autosync
     pkgs.hledger
     pkgs.ledger
     pkgs.asciinema
@@ -160,7 +162,7 @@ in
     pkgs.papertrail
     pkgs.sqlfluff
     jscpdPkgs.default
-  ] ++ lib.optionals (!pkgs.stdenv.isDarwin) [
+  ] ++ lib.optionals (!pkgs.stdenv.hostPlatform.isDarwin) [
     pkgs.rufo
     pkgs.pgsync
   ];
