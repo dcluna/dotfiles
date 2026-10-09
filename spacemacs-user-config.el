@@ -2514,7 +2514,7 @@ _u_pdate
   :ensure-system-package
   ;; Add agent installation configs here
   ((claude . "brew install claude-code")
-   (claude-agent-acp . "npm install -g @zed-industries/claude-agent-acp")
+   (claude-agent-acp . "npm install -g @agentclientprotocol/claude-agent-acp")
    (codex . "brew install codex")
    (codex-acp . "npm install -g @zed-industries/codex-acp"))
   :init (let ((agent-shell-dcl-map (make-sparse-keymap)))
@@ -2526,6 +2526,9 @@ _u_pdate
   (agent-shell-omp-acp-command '("omp" "--auto-approve" "acp"))
   (agent-shell-prefer-viewport-interaction t)
   (agent-shell-show-cost-indicator t)
+  ;; (agent-shell-anthropic-claude-environment
+  ;;       (agent-shell-make-environment-variables
+  ;;         "CLAUDE_CODE_ACTION" "bypassPermissions"))
   (agent-shell-mcp-servers       '(((name . "sentry")
                                     (command . "npx")
                                     (args . ("-y" "mcp-remote@latest" "https://mcp.sentry.dev/mcp")))
