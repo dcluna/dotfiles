@@ -13,8 +13,8 @@ Rules:
 All test setup MUST use the GraphQL helpers defined in `spec/support/graphql_helpers/`.
 FactoryBot is forbidden for domain objects (enrollments, orders, payments, carts, etc.).
 
-See `.claude/skills/testing/SKILL.md` for the full rules and
-`spec/support/graphql_helpers/README.md` for the complete helper API.
+See `/Users/danielluna/Projects/vagrant-devenv/api/.claude/skills/testing/SKILL.md` for the full rules and
+`/Users/danielluna/Projects/vagrant-devenv/api/spec/support/graphql_helpers/README.md` for the complete helper API, or the equivalent in the relative path if you are in a worktree (e.g., one of the api_ directories under /Users/danielluna/Projects/vagrant-devenv/)
 
 ### Why
 
@@ -56,3 +56,93 @@ for instructions before falling back to FactoryBot. Do not invent workarounds.
 
 See `8635867904` ("Refactor student_log_entry_spec to use GQL helpers") for a
 concrete before/after example of converting FactoryBot setup to GraphQL helpers.
+
+## Test setup: Sidekiq job calls
+
+If you need to call a Sidekiq job in a spec, avoid calling it directly. Use Sidekiq::Testing.inline! instead:
+
+```ruby
+      Sidekiq::Testing.inline! {
+        # code that triggers background jobs here
+      }
+```
+
+And it should automatically call jobs enqueued in that block.
+
+If using GraphQL helpers, favor this form instead of manually calling jobs. A bad example:
+
+```ruby
+      organizer.upsert_course(
+        { season_id: season.id },
+        organizer.extract_course_attributes(course: course).merge(teacher_ids: [teacher.id.to_s])
+      )
+      SyncCourseTeamMembersWorker.new.perform
+```
+
+## Development database
+
+Whenever you need to investigate production data, use the database set in LOCAL_DUMP_DB. If it is empty, let the user know (it should never be empty).
+
+That value is set via direnv in one of the api directories. You can retrieve its value by activating direnv and running:
+
+```sh
+env | grep -i LOCAL_DUMP_DB
+```
+
+## Writing specs
+
+Spec files should avoid mutating state manually (via update!, update_columns or similar), all state modifications should go through GraphQL. If that is not possible, warn the user and provide options, including options that avoid these direct state modifications.
+
+## Linting
+
+- Before finishing, check what you changed with `bundle exec rubocop --changed --format json`.
+- Fix offenses with `bundle exec rubocop -a FILES`. Don't use `-A` unless asked.
+- If an offense is unclear, run `bundle exec rubocop --explain Department/CopName`.
+- Don't edit `.rubocop.yml` or `.rubocop_todo.yml` to make offenses go away,
+  and don't regenerate the todo file.
+- When an offense has to stay, disable the cop on that line and say why:
+  `# rubocop:disable Department/CopName -- the reason`.
+
+Use Rubocop's MCP server. It should already be configured.
+
+Do not stage/commit lines unrelated to your changes.
+
+## Composition over inheritance
+
+Avoid use of custom modules in Ruby code, preferring composition whenever possible.
+
+You should follow the Law of Demeter and avoid long method chains. Method calls should live in their own class, even if they're just delegated to another method.
+
+Unclear delegation (where the same method exists in more than one dependency) should use the prefix: option to disambiguate, or use method delegation where it directly references the delegated object.
+
+An example of what I'd like to see:
+
+```ruby
+class SomeClass
+  def initialize(dep1:, dep2: nil)
+    @dep1 = dep1
+    @dep2 = dep2
+    # store the references to the dependencies
+  end
+
+  delegate :frobnicate, to: :dep1 # preferably use the Law of Demeter and keep all calls "local", avoiding long method chains
+  delegate :buzzify, to: :dep2, allow_nil: true # when the dependency can be nil, always set the allow_nil option
+  delegate :depify, to: :dep1, prefix: 'dep1' # when a method is present in more than one dependency, use the prefix: option to clearly state where it belongs
+  delegate :create, to: SomeOtherClass # reference class methods using LoD too
+
+  # you can use methods to delegate, too:
+
+  def super_depify(arg)
+    depified = dep1_depify(arg)
+    if depified.can_augment?
+      depified.augment!
+    end
+  end
+
+  private
+
+  attr_reader :dep1, :dep2 # use the reader methods to mention them, even if kept private
+end
+```
+
+Avoid creating modules for code reuse, since they are a different form of inheritance and can pollute the namespace of an object. Using existing modules is OK, as long as the composition approach is worse (when in doubt, ask the user).
