@@ -202,7 +202,21 @@ field :student, Types::StudentType  # opaque ID, viewer-authorized
 
 Sensitive column: `has_encrypted :ssn` (Lockbox). Bulk change on an audited model: wrap in `PaperTrailBulkRecorder.tracking(scope) { ... }`.
 
-## 17. Role matrix
+## 17. Untrusted input steering auth
+
+```ruby
+# bad — unsigned JWT, attacker picks post_url, response decides identity
+claims = JWT.decode(token, nil, false).first
+user_info = JSON.parse(post(claims["post_url"], token).body)
+User.find_by(email: user_info["email"])
+
+# good
+ALLOWED_HOSTS = %w[api.blackbaud.com].freeze
+uri = URI.parse(claims["post_url"])
+raise InvalidToken unless uri.scheme == "https" && ALLOWED_HOSTS.include?(uri.host)
+```
+
+## 18. Role matrix
 
 ```ruby
 %i[parent organizer teacher].each do |role|

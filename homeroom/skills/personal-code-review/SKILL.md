@@ -8,8 +8,17 @@ description: Reviews a homeroom/api PR or branch diff against Daniel's personal 
 ## Workflow
 
 1. **Get the diff.** PR: `gh pr diff <N>` + `gh pr view <N> --json title,body,headRefOid`. Branch: `git diff $(git merge-base origin/develop HEAD)...HEAD`.
-2. **Read context, not just hunks.** For each changed model/migration, check `db/schema.rb` (or `db/structure.sql`) for the matching constraints. For new GraphQL fields, read the type's authorization. For loops/jobs, read the callers.
-3. **Apply every rule below.** Only report violations. Stay silent on rules that pass. If you're unsure, ask the question in the comment instead of asserting.
+2. **Read context, not just hunks.** Read files at the PR head: `git show "${HEAD_SHA}:path"`. Quote it, because zsh mangles an unquoted `$SHA:a`. Then:
+   - For each changed model/migration, check `db/schema.rb` (or `db/structure.sql`) for the matching constraints.
+   - For GraphQL fields, read the type's authorization.
+   - For loops, jobs and shared code (validators, configs, concerns), list **every caller** and the role behind each one.
+   - For job error handling, read `sidekiq_options` (the retry count).
+   - Compare the PR description's claims to the diff.
+   - Before suggesting code, verify the methods it calls exist. Otherwise mark them as assumptions.
+3. **Apply the rules that fit the diff.** Report violations only; the review body may say in one line which areas were checked and found clean. If you're unsure, ask the question in the comment instead of asserting.
+   - **Severity:** lower the default when a rule only loosely fits.
+   - **Pre-existing issues:** label them `pre-existing` and make them a nit or put them in the body. Exception: the PR makes the issue load-bearing (e.g. it removes the other guard), or it's a security hole; then use the normal severity.
+   - **Findings outside the checklist** (bugs, stale docs) are welcome. Label them plainly, e.g. `[should-fix] Correctness`.
 4. **Draft inline comments.** One per finding, anchored to the most specific changed line (`path`, `line`, `side: RIGHT`). Body format:
    ````
    **[blocker|should-fix|nit] <Rule name>** — <what's wrong and the concrete failure>.
@@ -32,22 +41,33 @@ Default severity is in brackets. Good/bad examples are in [REFERENCE.md](REFEREN
 4. **No business logic in callbacks** [should-fix]: flag callbacks that write other records, enqueue jobs, send mail, call APIs, or branch on caller context. Allowed: same-row normalization and derived columns. Move the rest into an explicit service.
 
 **Data**
-5. **DB makes invalid states impossible** [blocker]: every validation, enum, and AASM state needs a matching DB constraint (NOT NULL, unique index, FK, CHECK). A validation with no constraint is a smell.
+5. **DB makes invalid states impossible** [blocker]: every validation, enum, and AASM state needs a matching DB constraint (NOT NULL, unique index, FK, CHECK). A validation with no constraint is a smell. Exceptions: encrypted/virtual attributes, and rules that depend on role. Don't flag those.
 6. **Migrations** [should-fix]: keep schema and data migrations separate. Batch backfills (`in_batches`), preferably in a rake task/job. Columns used in new FKs/`where`/`order` get indexes (`algorithm: :concurrently`) and `foreign_key: true`.
 7. **Act on sets** [should-fix]: write operations to accept a relation or collection, not a single record, so scope can widen later. Prefer relation ops (`update_all`, `insert_all`, `where`) over load + `each`. Exception: deliberate per-row iteration to avoid long locks (e.g. Sidekiq fan-out), and it must be commented.
 8. **N+1** [should-fix]: flag associations traversed per item in loops/GraphQL fields without preload or a dataloader.
 9. **Time** [should-fix]: `Time.current`/`Date.current`, never `Time.now`/`Date.today`. Use the site's time zone explicitly when comparing against local schedules. Specs use `travel_to`.
 
 **Behavior**
-10. **Scope of the operation** [blocker]: ask who and what it applies to. Behavior that should differ by role (parent/organizer/teacher/admin), Flipper flag, org setting, or record state must be explicit. Flag unscoped `Model.find(client_input)` (IDOR); find through the current user/org's association.
-11. **Side effects after commit** [blocker]: jobs, mail, and external calls inside a transaction must move to `after_commit` (after_commit_everywhere).
+10. **Scope of the operation** [blocker]: ask who and what it applies to. Behavior that should differ by role (parent/organizer/teacher/admin), Flipper flag, org setting, or record state must be explicit.
+    - Guard relaxed or removed in shared code: check each caller and role.
+    - Branch on one state: go through the others (terminal and in-flight).
+    - Many-to-many records (one config serving several sites): an edit from one owner must not affect the others.
+    - Values derived automatically (slugs, defaults) need a recovery path for blank input or collisions.
+    - Flag unscoped `Model.find(client_input)` (IDOR); find through the current user/org's association.
+11. **Atomicity and side effects** [blocker]: related writes go in one transaction. Jobs, mail and external calls inside a transaction move to `after_commit` (after_commit_everywhere). Check that save results and guards actually gate the code that follows.
 12. **Jobs are retry-safe** [blocker]: a re-run must give the same result (idempotency keys for Stripe/external writes, guards on already-done state). Use sidekiq-unique-jobs `lock:` when concurrent runs conflict.
 13. **Error handling** [should-fix]: rescue specific classes. Never swallow silently: re-raise, or report to Sentry with context. In jobs, retry transient errors and discard/report permanent ones.
-14. **External APIs** [should-fix]: wrap in a client object. Quotas are env-backed constants whose default is the documented limit, with a comment giving the doc URL and an "as of" date: `DAILY_QUOTA = ENV.fetch("BLACKBAUD_DAILY_QUOTA", 1000).to_i`. The Throttleable/redis-throttle config reads those constants. New or changed client methods get VCR specs (`spec/cassettes/`).
+    - `retry: 0`/cron jobs that suppress errors need a signal for sustained failure (a Sentry cron monitor, or an alert on N consecutive failures).
+    - Global changes (`before_send`, `excluded_exceptions`, log levels): state everything they affect.
+14. **External APIs** [should-fix]: wrap in a client object. Limits stated in comments (max window, page size) must be enforced in code or handled by splitting the request. Quotas are env-backed constants whose default is the documented limit, with a comment giving the doc URL and an "as of" date: `DAILY_QUOTA = ENV.fetch("BLACKBAUD_DAILY_QUOTA", 1000).to_i`. The Throttleable/redis-throttle config reads those constants. New or changed client methods get VCR specs (`spec/cassettes/`). Cassettes need representative, non-empty data with secrets and PII redacted.
 
 **Security**
 15. **No ID leaks** [blocker]: API/GraphQL never exposes raw integer PKs or third-party IDs (Stripe, Blackbaud, Veracross) to viewers who don't need them. Use opaque IDs.
-16. **Sensitive data** [blocker]: new GraphQL fields with PII/financial data are gated by role. Sensitive columns are encrypted with Lockbox (`has_encrypted`). Changes to sensitive/financial models are audited via PaperTrail (`PaperTrailBulkRecorder` for bulk ops).
+16. **Sensitive data** [blocker]: "sensitive" means auth/SSO config, secrets, PII and money. New GraphQL fields with sensitive data are gated by role. Sensitive columns are encrypted with Lockbox (`has_encrypted`). Changes to sensitive/financial models are audited via PaperTrail (`PaperTrailBulkRecorder` for bulk ops).
 
-**Specs**
-17. **Role matrix** [should-fix]: specs cover each relevant role with both positive and negative cases.
+17. **Untrusted input steering auth or outbound calls** [blocker]: verify JWTs and signatures (never `JWT.decode(t, nil, false)` for a trust decision). Allowlist outbound URLs/hosts that come from client input (SSRF). Never derive identity from a response the client can redirect.
+
+**Specs and hygiene**
+18. **Role matrix** [should-fix]: when the change depends on the user's role or grants new access, specs cover each relevant app-level role with positive and negative cases.
+19. **Specs must be able to fail** [should-fix]: assertions must fail on empty or nil data (e.g. `not_to be_empty` before `all(...)`). Flag negative cases that are deleted or flipped without a replacement negative case.
+20. **Description and docs** [nit]: the PR description matches the diff, and comments/docs on components the PR changes are still true.
