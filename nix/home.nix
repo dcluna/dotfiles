@@ -93,6 +93,7 @@ in
     pkgs.asciinema
     pkgs.angle-grinder
     pkgs.lazygit
+    pkgs.gitu
     pkgs.curl
     pkgs.usql
     pkgs.zoxide
