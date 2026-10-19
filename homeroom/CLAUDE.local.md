@@ -59,25 +59,17 @@ concrete before/after example of converting FactoryBot setup to GraphQL helpers.
 
 ## Test setup: Sidekiq job calls
 
-If you need to call a Sidekiq job in a spec, avoid calling it directly. Use Sidekiq::Testing.inline! instead:
+In the specs, Sidekiq inline mode is already set for most specs, unless explicitly changed. When some test's behavior depends on a background job, assert that it is executed:
 
 ```ruby
-      Sidekiq::Testing.inline! {
-        # code that triggers background jobs here
-      }
-```
-
-And it should automatically call jobs enqueued in that block.
-
-If using GraphQL helpers, favor this form instead of manually calling jobs. A bad example:
-
-```ruby
+      expect_any_instance_of(SyncCourseTeamMembersWorker).to receive(:perform).and_call_original
       organizer.upsert_course(
         { season_id: season.id },
         organizer.extract_course_attributes(course: course).merge(teacher_ids: [teacher.id.to_s])
       )
-      SyncCourseTeamMembersWorker.new.perform
 ```
+
+You don't need to assert that the job is executed if the behavior under test does not require it.
 
 ## Development database
 
