@@ -5,8 +5,10 @@
    removed it after dropping its =ofxclient= dependency.
    The custom =oauth2c= derivation skips upstream checks because they call a
    live OAuth service using a bundled mTLS certificate that expired.
-   The =jscpd= flake input is pinned because newer revisions fail to compile
-   their =pulp= dependency on aarch64-darwin.
+   On macOS, =jscpd= is the prebuilt binary from npm (=jscpd-darwin-arm64=),
+   because building it from source fails on the =pulp= crate on aarch64-darwin
+   (still true in 5.4.1). Linux keeps the pinned =jscpd= flake input.
+   To upgrade, bump =version= in =home.nix= and update the hash.
 
 ** JS packages
 

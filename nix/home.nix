@@ -4,6 +4,19 @@ let
   # extraNodePackages = import ./node/default.nix {};
   dotfiles = "${config.home.homeDirectory}/ghq/github.com/dcluna/dotfiles";
   mkSymlink = path: config.lib.file.mkOutOfStoreSymlink "${dotfiles}/${path}";
+  # Building jscpd from source fails on aarch64-darwin (the pulp crate), so use
+  # the prebuilt binary jscpd publishes to npm; it only links system frameworks.
+  jscpd = if pkgs.stdenv.hostPlatform.isDarwin then pkgs.stdenvNoCC.mkDerivation rec {
+    pname = "jscpd";
+    version = "5.4.1";
+
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/jscpd-darwin-arm64/-/jscpd-darwin-arm64-${version}.tgz";
+      hash = "sha256-yv24TJNF0HkOSiKXeJz+sWrJOUQvMixJpUlhRoyJWv8=";
+    };
+
+    installPhase = "install -Dm755 bin/jscpd $out/bin/jscpd";
+  } else jscpdPkgs.default;
   claudesquad = pkgs.buildGoModule rec {
     pname = "claude-squad";
     version = "1.0.8";
@@ -162,7 +175,7 @@ in
     pkgs.pi-coding-agent
     pkgs.papertrail
     pkgs.sqlfluff
-    jscpdPkgs.default
+    jscpd
   ] ++ lib.optionals (!pkgs.stdenv.hostPlatform.isDarwin) [
     pkgs.rufo
     pkgs.pgsync
