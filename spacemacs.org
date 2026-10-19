@@ -4626,6 +4626,24 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
        (setq-default counsel-describe-variable-function #'helpful-variable))
    #+end_src
 
+** TLA+ modes
+
+*** TLA+ tree-sitter mode
+
+https://github.com/Davidbrcz/tla-ts-mode
+
+Requires https://github.com/tlaplus-community/tree-sitter-tlaplus
+
+#+begin_src emacs-lisp
+  (use-package tla-ts-mode
+    :mode "\\.tla\\'"
+    :ensure t
+    :straight (tla-ts-mode :host github :repo "Davidbrcz/tla-ts-mode")
+    :config
+    ; The grammar is called tlaplus, but the mode is called tla
+    (setq treesit-load-name-override-list '((tla "libtree-sitter-tlaplus" "tree_sitter_tlaplus"))))
+#+end_src
+
 ** MDK (Mix development kit)
 
    #+begin_src emacs-lisp

@@ -2849,6 +2849,13 @@ Returns the script output as a string."
   :config
   (setq-default counsel-describe-function-function #'helpful-callable)
   (setq-default counsel-describe-variable-function #'helpful-variable))
+(use-package tla-ts-mode
+  :mode "\\.tla\\'"
+  :ensure t
+  :straight (tla-ts-mode :host github :repo "Davidbrcz/tla-ts-mode")
+  :config
+  ; The grammar is called tlaplus, but the mode is called tla
+  (setq treesit-load-name-override-list '((tla "libtree-sitter-tlaplus" "tree_sitter_tlaplus"))))
 (add-to-list 'load-path "/usr/local/Cellar/mdk/1.3.0/share/mdk/")
 
 (autoload 'mixal-mode "mixal-mode" t)
