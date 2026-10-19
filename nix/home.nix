@@ -171,6 +171,12 @@ in
   home.file = {
     "persistent-scratch-backups/.keep".text = "";
 
+    # Per-user config: macOS upgrades reset /etc/nix/nix.conf, which only keeps
+    # daemon settings (build-users-group).
+    ".config/nix/nix.conf".text = ''
+      experimental-features = nix-command flakes
+    '';
+
 
     # ".config/nixpkgs/home.nix".source = ./nix/home.nix;
     # ".config/home-manager/home.nix".source = $HOME/dotfiles/nix/home.nix;
