@@ -1,6 +1,6 @@
 ---
 name: personal-code-review
-description: Reviews a homeroom/api PR or branch diff against Daniel's personal checklist (composition, DB constraints, scope/roles, set-based ops, framework-first, external API quotas/throttling, security/ID leaks, transactions, job idempotency, callbacks, migrations), model-checks concurrent/temporal flows with TLA+, and drafts inline GitHub PR comments. Use when the user asks for "my review", "personal code review", or to review a homeroom PR/branch against their standards.
+description: Reviews a homeroom/api PR or branch diff against Daniel's personal checklist (composition, DB constraints, scope/roles, set-based ops, framework-first, external API quotas/throttling, security/ID leaks, transactions, job idempotency, callbacks, migrations, new duplication via jscpd), model-checks concurrent/temporal flows with TLA+, and drafts inline GitHub PR comments. Use when the user asks for "my review", "personal code review", or to review a homeroom PR/branch against their standards.
 ---
 
 # Personal Code Review
@@ -15,6 +15,15 @@ description: Reviews a homeroom/api PR or branch diff against Daniel's personal 
    - For job error handling, read `sidekiq_options` (the retry count).
    - Compare the PR description's claims to the diff.
    - Before suggesting code, verify the methods it calls exist. Otherwise mark them as assumptions.
+   - **Duplication and complexity:** check out the PR head in the persistent review worktree. The fixed path keeps jscpd's semantic cache warm: a cold cache takes about 2 minutes, a warm one about 3 seconds.
+     ```bash
+     W=~/Projects/vagrant-devenv/api_review
+     git fetch -q origin "pull/<N>/head"
+     [ -d "$W" ] || git -c core.hooksPath=/dev/null worktree add -q --detach "$W" "$HEAD_SHA"
+     LEFTHOOK=0 git -C "$W" checkout -q --detach "$HEAD_SHA"
+     (cd "$W" && ~/.claude/skills/personal-code-review/scripts/dup-report "$(git merge-base "$HEAD_SHA" "origin/$BASE_REF")")
+     ```
+     The script lists clones that are new against the base (exact, similar or semantic) and the complexity of each changed Ruby file at base vs head. Read both sides of every clone before commenting. Apply rule 21.
    - **Concurrency:** if the diff has concurrent or temporal behavior (UI + Sidekiq/cron on the same records, check-then-act, state changing during a time window, retries), model-check it with TLA+ per [TLA.md](TLA.md) before going on. Never mention the model in the review; report its findings as normal comments.
 3. **Apply the rules that fit the diff.** Report violations only; the review body may say in one line which areas were checked and found clean. If you're unsure, ask the question in the comment instead of asserting.
    - **Severity:** lower the default when a rule only loosely fits.
@@ -75,3 +84,9 @@ Default severity is in brackets. Good/bad examples are in [REFERENCE.md](REFEREN
 18. **Role matrix** [should-fix]: when the change depends on the user's role or grants new access, specs cover each relevant app-level role with positive and negative cases.
 19. **Specs must be able to fail** [should-fix]: assertions must fail on empty or nil data (e.g. `not_to be_empty` before `all(...)`). Flag negative cases that are deleted or flipped without a replacement negative case.
 20. **Description and docs** [nit]: the PR description matches the diff, and comments/docs on components the PR changes are still true.
+21. **Duplication and complexity** [should-fix], from `dup-report`:
+    - **Fixing a clone:** if it copies code that already exists, reuse that code by injecting it as a collaborator. Only extract a new class when neither side is a natural home. Never a module or concern.
+    - **Semantic clones:** often a reimplementation of an existing helper. Say "this does what `X` (path:line) already does".
+    - **Spec clones** (`[spec]`): nit. Suggest `let`/`before`/shared helpers.
+    - **Complexity** (`<-- FLAG`): name the method that grew and suggest extracting it into a collaborator.
+    - **Skip:** pairs that are boilerplate by convention (GraphQL type fields, migration DSL).

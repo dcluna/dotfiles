@@ -1,0 +1,101 @@
+#!/usr/bin/env -S python3 -I
+"""Duplication and complexity a PR adds, measured with jscpd.
+
+Run from a checkout of the PR head:  dup-report <base-sha>
+Prints:
+  - clones that don't exist at <base-sha> (exact, similar, semantic), incl. specs
+  - complexity of each changed Ruby file at base vs head, flagging big increases
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+PATHS = ["app", "lib", "spec"]
+# Flag a file when complexity grows by at least this much and the file is non-trivial.
+CX_MIN_DELTA, CX_MIN_PCT, CX_MIN_HEAD = 15, 0.30, 20
+
+
+def run(cmd, **kw):
+    # LEFTHOOK=0: --baseline-from-ref checks out the base ref, which would fire the repo's hooks.
+    env = {**os.environ, "LEFTHOOK": "0"}
+    return subprocess.run(cmd, env=env, capture_output=True, text=True, **kw)
+
+
+def new_clones(base, out):
+    # Scanning "." would bypass .jscpd.json's db/migrate ignore for --similarity, so scan
+    # the code folders with --absolute and make paths repo-relative in loc().
+    paths = [p for p in PATHS if os.path.isdir(p)]
+    res = run(["jscpd", *paths, "--absolute", "--similarity", "--semantic", "--baseline-from-ref", base,
+               "--reporters", "json", "--output", out, "--silent"])
+    report = os.path.join(out, "jscpd-report.json")
+    if not os.path.exists(report):
+        sys.exit(f"jscpd failed:\n{res.stdout}{res.stderr}")
+    with open(report) as f:
+        dups = json.load(f)["duplicates"]
+    return [d for d in dups if d.get("isNew")]
+
+
+def rel(name):
+    return os.path.relpath(name) if os.path.isabs(name) else name
+
+
+def loc(f):
+    return f"{rel(f['name'])}:{f['startLoc']['line']}-{f['endLoc']['line']}"
+
+
+def complexity(path):
+    with tempfile.TemporaryDirectory() as out:
+        run(["jscpd", path, "--complexity", "--reporters", "json", "--output", out, "--silent"])
+        try:
+            with open(os.path.join(out, "jscpd-complexity.json")) as f:
+                files = json.load(f)["summary"]["files"]
+        except (OSError, KeyError, ValueError):
+            return None
+    return files[0]["complexity"] if files else None
+
+
+def complexity_deltas(base):
+    changed = run(["git", "diff", "--name-only", "--diff-filter=AM", f"{base}...HEAD", "--", "*.rb"],
+                  check=True).stdout.split()
+    rows = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for path in changed:
+            head = complexity(path)
+            if head is None:
+                continue
+            old = run(["git", "show", f"{base}:{path}"])
+            before = None
+            if old.returncode == 0:
+                base_copy = os.path.join(tmp, path)
+                os.makedirs(os.path.dirname(base_copy), exist_ok=True)
+                with open(base_copy, "w") as f:
+                    f.write(old.stdout)
+                before = complexity(base_copy)
+            delta = head - (before or 0)
+            big = head >= CX_MIN_HEAD and delta >= CX_MIN_DELTA or (
+                before and head >= CX_MIN_HEAD and delta / before >= CX_MIN_PCT)
+            rows.append((path, before, head, delta, big))
+    return rows
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: dup-report <base-sha>   (run from the PR head checkout)")
+    base = sys.argv[1]
+    with tempfile.TemporaryDirectory() as out:
+        clones = new_clones(base, out)
+    print(f"## New clones ({len(clones)})")
+    for d in clones:
+        sim = f" ~{d['similarity']:.2f}" if d.get("similarity") else ""
+        spec = " [spec]" if all(d[k]["name"].endswith("_spec.rb") for k in ("firstFile", "secondFile")) else ""
+        print(f"- {d.get('kind')}{sim}{spec}: {loc(d['firstFile'])} <-> {loc(d['secondFile'])} ({d['lines']} lines)")
+    print("\n## Complexity of changed Ruby files (base -> head)")
+    for path, before, head, delta, big in complexity_deltas(base):
+        flag = "  <-- FLAG" if big else ""
+        print(f"- {path}: {before if before is not None else 'new'} -> {head} ({delta:+}){flag}")
+
+
+if __name__ == "__main__":
+    main()
