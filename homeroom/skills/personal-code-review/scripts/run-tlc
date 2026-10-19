@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Translate a PlusCal model and run TLC once per config (MC.cfg + scenarios/*.cfg).
+# Prints one line per config: holds | violated: <what> | error (see <log>).
+# Usage: run-tlc <model-dir>     e.g. run-tlc ~/Projects/tla-models/UsageCharging
+set -euo pipefail
+
+dir=$(cd "${1:?usage: run-tlc <model-dir>}" && pwd)
+name=$(basename "$dir")
+spec="$dir/$name.tla"
+[[ -f $spec ]] || { echo "missing $spec" >&2; exit 1; }
+
+shopt -s nullglob
+JAVA=${JAVA:-/opt/homebrew/opt/openjdk/bin/java}
+jars=("$HOME"/.cursor/extensions/tlaplus.vscode-ide-*/tools/tla2tools.jar
+      "$HOME"/.vscode/extensions/tlaplus.vscode-ide-*/tools/tla2tools.jar)
+JAR=${TLA2TOOLS_JAR:-}
+if [[ -z $JAR && ${#jars[@]} -gt 0 ]]; then JAR=${jars[${#jars[@]}-1]}; fi
+[[ -x $JAVA && -f $JAR ]] || { echo "need JAVA ($JAVA) and TLA2TOOLS_JAR ($JAR)" >&2; exit 1; }
+
+logs=${TMPDIR:-/tmp}/run-tlc-$name
+mkdir -p "$logs"
+
+cd "$dir"
+"$JAVA" -cp "$JAR" pcal.trans -nocfg "$name.tla" >"$logs/pcal.log" 2>&1 \
+  || { echo "PlusCal translation failed (see $logs/pcal.log)"; exit 1; }
+
+for cfg in MC.cfg scenarios/*.cfg; do
+  log="$logs/$(basename "$cfg" .cfg).log"
+  # -metadir keeps TLC's states/ out of the repo; timeout bounds runaway state spaces.
+  timeout "${TLC_TIMEOUT:-600}" "$JAVA" -XX:+UseParallelGC -cp "$JAR" tlc2.TLC \
+    -config "$cfg" -workers auto -metadir "$logs/states" -cleanup "$name.tla" >"$log" 2>&1 || true
+  if grep -q "No error has been found" "$log"; then
+    result=holds
+  elif v=$(grep -m1 -E "is violated|Deadlock reached|Temporal properties were violated" "$log"); then
+    result="violated: ${v#Error: }"
+  else
+    result="error (see $log)"
+  fi
+  printf '%-40s %s\n' "$cfg" "$result"
+done

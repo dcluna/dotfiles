@@ -1,6 +1,6 @@
 ---
 name: personal-code-review
-description: Reviews a homeroom/api PR or branch diff against Daniel's personal checklist (composition, DB constraints, scope/roles, set-based ops, framework-first, external API quotas/throttling, security/ID leaks, transactions, job idempotency, callbacks, migrations) and drafts inline GitHub PR comments. Use when the user asks for "my review", "personal code review", or to review a homeroom PR/branch against their standards.
+description: Reviews a homeroom/api PR or branch diff against Daniel's personal checklist (composition, DB constraints, scope/roles, set-based ops, framework-first, external API quotas/throttling, security/ID leaks, transactions, job idempotency, callbacks, migrations), model-checks concurrent/temporal flows with TLA+, and drafts inline GitHub PR comments. Use when the user asks for "my review", "personal code review", or to review a homeroom PR/branch against their standards.
 ---
 
 # Personal Code Review
@@ -15,6 +15,7 @@ description: Reviews a homeroom/api PR or branch diff against Daniel's personal 
    - For job error handling, read `sidekiq_options` (the retry count).
    - Compare the PR description's claims to the diff.
    - Before suggesting code, verify the methods it calls exist. Otherwise mark them as assumptions.
+   - **Concurrency:** if the diff has concurrent or temporal behavior (UI + Sidekiq/cron on the same records, check-then-act, state changing during a time window, retries), model-check it with TLA+ per [TLA.md](TLA.md) before going on. Never mention the model in the review; report its findings as normal comments.
 3. **Apply the rules that fit the diff.** Report violations only; the review body may say in one line which areas were checked and found clean. If you're unsure, ask the question in the comment instead of asserting.
    - **Severity:** lower the default when a rule only loosely fits.
    - **Pre-existing issues:** label them `pre-existing` and make them a nit or put them in the body. Exception: the PR makes the issue load-bearing (e.g. it removes the other guard), or it's a security hole; then use the normal severity.
