@@ -37,7 +37,10 @@ description: Reviews a homeroom/api PR or branch diff against Daniel's personal 
      [ "$(git -C "$W" rev-parse HEAD)" = "$HEAD_SHA" ] || { echo "STOP: $W is not at the PR head; ask the user"; exit 1; }
      (cd "$W" && ~/.claude/skills/personal-code-review/scripts/dup-report "$BASE_SHA")
      ```
-     The script lists clones that are new against the base (exact, similar or semantic) and the complexity of each changed Ruby file at base vs head. Read both sides of every clone before commenting. Apply rule 21.
+     The script lists clones that are new against the base and the complexity of each changed Ruby file at base vs head. Clone kinds: exact, renamed (names or literals changed), similar (`ast`: same structure, app code only; `gap`: a copy with a few lines edited), semantic. Read both sides of every clone before commenting. Apply rule 21.
+     - **jscpd MCP server**, if the session has one (worktrees get it from the post-checkout hook): `dup-report` stays the source of *new* clones; the server only scans the current tree, so it can't tell new clones from old ones. Use it for two things:
+       - Before suggesting an extracted helper or a rewrite, run `check_duplication` on the proposed code with `kinds: ["exact", "renamed", "similar", "semantic"]`. If it already exists, the comment says "reuse `X`" instead.
+       - For context on a touched file, use `get_file_clones` (all kinds). It feeds `pre-existing` notes only.
    - **Concurrency:** if the diff has concurrent or temporal behavior (UI + Sidekiq/cron on the same records, check-then-act, state changing during a time window, retries), model-check it with TLA+ per [TLA.md](TLA.md) before going on. Never mention the model in the review; report its findings as normal comments.
 3. **Apply the rules that fit the diff.** Report violations only; the review body may say in one line which areas were checked and found clean. If you're unsure, ask the question in the comment instead of asserting.
    - **Severity:** lower the default when a rule only loosely fits.
@@ -101,6 +104,6 @@ Default severity is in brackets. Good/bad examples are in [REFERENCE.md](REFEREN
 21. **Duplication and complexity** [should-fix], from `dup-report`:
     - **Fixing a clone:** if it copies code that already exists, reuse that code by injecting it as a collaborator. Only extract a new class when neither side is a natural home. Never a module or concern.
     - **Semantic clones:** often a reimplementation of an existing helper. Say "this does what `X` (path:line) already does".
-    - **Spec clones** (`[spec]`): nit. Suggest `let`/`before`/shared helpers.
+    - **Spec clones** (`[spec]`): nit, at most one comment per spec file grouping its clones. Suggest `let`/`before`/shared helpers.
     - **Complexity** (`<-- FLAG`): name the method that grew and suggest extracting it into a collaborator.
     - **Skip:** pairs that are boilerplate by convention (GraphQL type fields, migration DSL).

@@ -3,7 +3,7 @@
 
 Run from a checkout of the PR head:  dup-report <base-sha>
 Prints:
-  - clones that don't exist at <base-sha> (exact, similar, semantic), incl. specs
+  - clones that don't exist at <base-sha> (exact, renamed, similar, semantic), incl. specs
   - complexity of each changed Ruby file at base vs head, flagging big increases
 """
 import json
@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 PATHS = ["app", "lib", "spec"]
+MAX_GAP_LINES = 3
 # Flag a file when complexity grows by at least this much and the file is non-trivial.
 CX_MIN_DELTA, CX_MIN_PCT, CX_MIN_HEAD = 15, 0.30, 20
 
@@ -37,7 +38,11 @@ def new_clones(base, out):
     # Scanning "." would bypass .jscpd.json's db/migrate ignore for --similarity, so scan
     # the code folders with --absolute and make paths repo-relative in loc().
     paths = [p for p in PATHS if os.path.isdir(p)]
-    res = run(["jscpd", *paths, *config_args(), "--absolute", "--similarity", "--semantic", "--baseline-from-ref", base,
+    # Every clone type: exact; renamed (identifiers/literals changed); similar via AST (--similarity)
+    # and via merged token clones with a few edited lines between them (--max-gap-lines); semantic.
+    res = run(["jscpd", *paths, *config_args(), "--absolute",
+               "--ignore-identifiers", "--ignore-literals", "--max-gap-lines", str(MAX_GAP_LINES),
+               "--similarity", "--semantic", "--baseline-from-ref", base,
                "--reporters", "json", "--output", out, "--silent"])
     report = os.path.join(out, "jscpd-report.json")
     if not os.path.exists(report):
@@ -100,7 +105,8 @@ def main():
     for d in clones:
         sim = f" ~{d['similarity']:.2f}" if d.get("similarity") else ""
         spec = " [spec]" if all(d[k]["name"].endswith("_spec.rb") for k in ("firstFile", "secondFile")) else ""
-        print(f"- {d.get('kind')}{sim}{spec}: {loc(d['firstFile'])} <-> {loc(d['secondFile'])} ({d['lines']} lines)")
+        kind = d.get("kind") + (f" ({d['method']})" if d.get("method") else "")
+        print(f"- {kind}{sim}{spec}: {loc(d['firstFile'])} <-> {loc(d['secondFile'])} ({d['lines']} lines)")
     print("\n## Complexity of changed Ruby files (base -> head)")
     for path, before, head, delta, big in complexity_deltas(base):
         flag = "  <-- FLAG" if big else ""
