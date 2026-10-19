@@ -313,6 +313,11 @@ post-checkout:
           # Copy all .env files from parent directory
           touch .projectile
           cp $MAIN_GIT_DIR/.mcp* .
+          # jscpd MCP server scanning this worktree (https://jscpd.dev/guides/agents).
+          # Done here, after the .mcp* copy: post-checkout runs commands in parallel.
+          [ -s .mcp.json ] || echo '{"mcpServers":{}}' > .mcp.json
+          jq --arg root "$PWD" '.mcpServers.jscpd = {command: "jscpd", args: ["--mcp", $root]}' \
+            .mcp.json > .mcp.json.tmp && mv .mcp.json.tmp .mcp.json
           cp $MAIN_GIT_DIR/.env* .
           direnv allow
           cp $MAIN_GIT_DIR/config/application.yml ./config/application.yml
