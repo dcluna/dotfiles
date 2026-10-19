@@ -18,16 +18,26 @@ CX_MIN_DELTA, CX_MIN_PCT, CX_MIN_HEAD = 15, 0.30, 20
 
 
 def run(cmd, **kw):
-    # LEFTHOOK=0: --baseline-from-ref checks out the base ref, which would fire the repo's hooks.
+    # LEFTHOOK=0 only affects jscpd's throwaway base-ref checkout (--baseline-from-ref): its
+    # post-checkout hooks would create a vagrant DB and env files for a temp dir.
     env = {**os.environ, "LEFTHOOK": "0"}
     return subprocess.run(cmd, env=env, capture_output=True, text=True, **kw)
+
+
+def config_args():
+    # New worktrees may lack .jscpd.json (it's symlinked by a local hook); use the main checkout's.
+    if os.path.exists(".jscpd.json"):
+        return []
+    common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], check=True).stdout.strip()
+    main_config = os.path.join(os.path.dirname(common), ".jscpd.json")
+    return ["--config", main_config] if os.path.exists(main_config) else []
 
 
 def new_clones(base, out):
     # Scanning "." would bypass .jscpd.json's db/migrate ignore for --similarity, so scan
     # the code folders with --absolute and make paths repo-relative in loc().
     paths = [p for p in PATHS if os.path.isdir(p)]
-    res = run(["jscpd", *paths, "--absolute", "--similarity", "--semantic", "--baseline-from-ref", base,
+    res = run(["jscpd", *paths, *config_args(), "--absolute", "--similarity", "--semantic", "--baseline-from-ref", base,
                "--reporters", "json", "--output", out, "--silent"])
     report = os.path.join(out, "jscpd-report.json")
     if not os.path.exists(report):

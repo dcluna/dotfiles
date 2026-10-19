@@ -15,13 +15,27 @@ description: Reviews a homeroom/api PR or branch diff against Daniel's personal 
    - For job error handling, read `sidekiq_options` (the retry count).
    - Compare the PR description's claims to the diff.
    - Before suggesting code, verify the methods it calls exist. Otherwise mark them as assumptions.
-   - **Duplication and complexity:** check out the PR head in the persistent review worktree. The fixed path keeps jscpd's semantic cache warm: a cold cache takes about 2 minutes, a warm one about 3 seconds.
+   - **Duplication and complexity:** run `dup-report` in a worktree of the PR branch. Reuse the branch's existing worktree if there is one; otherwise create `api_<branch>` next to the other `api_*` worktrees.
+     - `direnv exec` loads `api/.envrc` (`MAIN_GIT_DIR`, …). Lefthook's post-checkout hooks need it to copy the env files, set up the vagrant DB and graphify. Don't hide the hook output; report failed hooks to the user.
+     - jscpd's semantic cache is keyed by path. A worktree's first run takes about 2 minutes; reruns take about 3 seconds.
      ```bash
-     W=~/Projects/vagrant-devenv/api_review
-     git fetch -q origin "pull/<N>/head"
-     [ -d "$W" ] || git -c core.hooksPath=/dev/null worktree add -q --detach "$W" "$HEAD_SHA"
-     LEFTHOOK=0 git -C "$W" checkout -q --detach "$HEAD_SHA"
-     (cd "$W" && ~/.claude/skills/personal-code-review/scripts/dup-report "$(git merge-base "$HEAD_SHA" "origin/$BASE_REF")")
+     set -euo pipefail   # run as one bash script: stop at the first failure
+     API=~/Projects/vagrant-devenv/api
+     read HEAD_SHA BRANCH BASE_REF MERGE_SHA < <(gh pr view <N> -R homeroom/api --json headRefOid,headRefName,baseRefName,mergeCommit \
+       --jq '"\(.headRefOid) \(.headRefName) \(.baseRefName) \(.mergeCommit.oid // "")"')
+     git -C "$API" fetch -q origin "pull/<N>/head" "$BASE_REF"   # pull/N/head works for merged PRs whose branch was deleted
+     # Merged with a merge commit, the head is already in the base branch: diff against the merge's first parent.
+     if [ -n "$MERGE_SHA" ]; then git -C "$API" fetch -q origin "$MERGE_SHA"; BASE_SHA=$(git -C "$API" merge-base "$HEAD_SHA" "$MERGE_SHA^1")
+     else BASE_SHA=$(git -C "$API" merge-base "$HEAD_SHA" "origin/$BASE_REF"); fi
+     W=$(git -C "$API" worktree list --porcelain | awk -v b="branch refs/heads/$BRANCH" '/^worktree /{w=substr($0,10)} $0==b{print w}')
+     if [ -z "$W" ]; then
+       W="$(dirname "$API")/api_${BRANCH//\//-}"
+       git -C "$API" show-ref -q --verify "refs/heads/$BRANCH" || git -C "$API" branch -q "$BRANCH" "$HEAD_SHA"
+       direnv exec "$API" git -C "$API" worktree add "$W" "$BRANCH"
+     fi
+     git -C "$W" merge -q --ff-only "$HEAD_SHA"   # no-op or fails safely if the local branch diverged
+     [ "$(git -C "$W" rev-parse HEAD)" = "$HEAD_SHA" ] || { echo "STOP: $W is not at the PR head; ask the user"; exit 1; }
+     (cd "$W" && ~/.claude/skills/personal-code-review/scripts/dup-report "$BASE_SHA")
      ```
      The script lists clones that are new against the base (exact, similar or semantic) and the complexity of each changed Ruby file at base vs head. Read both sides of every clone before commenting. Apply rule 21.
    - **Concurrency:** if the diff has concurrent or temporal behavior (UI + Sidekiq/cron on the same records, check-then-act, state changing during a time window, retries), model-check it with TLA+ per [TLA.md](TLA.md) before going on. Never mention the model in the review; report its findings as normal comments.
