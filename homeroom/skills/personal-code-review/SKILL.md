@@ -28,8 +28,11 @@ description: Reviews a homeroom/api PR or branch diff against Daniel's personal 
    ```
    ````
    A finding with no line in the diff (e.g. a missing DB constraint or a missing spec) goes in the review body.
-5. **Show the draft to the user. Post only after they confirm:**
-   `gh api repos/homeroom/api/pulls/<N>/reviews --method POST --input review.json` with `{"commit_id": headRefOid, "event": "COMMENT", "body": ..., "comments": [...]}`. Never post on merged/closed PRs; show the draft only.
+5. **Create a pending (draft) review.** Only the user can see it. They edit and submit it themselves; never submit it for them.
+   - **Check first:** GitHub allows one pending review per user per PR. Look for one with `gh api repos/homeroom/api/pulls/<N>/reviews --jq '.[] | select(.state=="PENDING") | .id'`. If one exists, stop and ask the user whether to delete it or skip.
+   - **Create:** `gh api repos/homeroom/api/pulls/<N>/reviews --method POST --input review.json` with `{"commit_id": headRefOid, "body": ..., "comments": [...]}`. **Omit `event`**: that's what keeps the review pending.
+   - **Report:** give the PR link, the number of comments, and the one-line summary of each.
+   - **Merged/closed PRs:** don't create a review; show the draft in the terminal instead.
 
 ## Rules
 
