@@ -81,13 +81,23 @@ If using GraphQL helpers, favor this form instead of manually calling jobs. A ba
 
 ## Development database
 
-Whenever you need to investigate production data, use the database set in LOCAL_DUMP_DB. If it is empty, let the user know (it should never be empty).
+If you need to investigate production data but the queries you generate might be dangerous (e.g., they might take too many locks or run for too long) use the database set in LOCAL_DUMP_DB. If it is empty, let the user know (it should never be empty).
 
 That value is set via direnv in one of the api directories. You can retrieve its value by activating direnv and running:
 
 ```sh
 env | grep -i LOCAL_DUMP_DB
 ```
+
+## Follower database
+
+If you need to investigate up-to-date production data, you can use the following command (in the host machine, not inside vagrant) to access it:
+
+```sh
+psql service=follower
+```
+
+This is a read-only DB that mirrors the data currently in production. You should use that to get the most up-to-date information about the data in the system.
 
 ## Writing specs
 
