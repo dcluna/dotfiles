@@ -29,7 +29,7 @@ pre-commit:
         # Only clones this commit adds (new against a baseline of HEAD), every clone type.
         # Rebuild the baseline with `just jscpd-baseline`.
         TMPDIR=$(mktemp -d)
-        "$DOTFILES_DIR/homeroom/scripts/jscpd-changed" "$TMPDIR"
+        "$DOTFILES_DIR/homeroom/scripts/jscpd-changed" "$TMPDIR" || { rm -rf "$TMPDIR"; exit 1; }
         node "$DOTFILES_DIR/homeroom/jscpd-duplication-check.js" "$TMPDIR/jscpd-report.json" {staged_files}
         STATUS=$?
         rm -rf "$TMPDIR"
