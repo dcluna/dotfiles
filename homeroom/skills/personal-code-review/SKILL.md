@@ -45,20 +45,19 @@ description: Reviews a homeroom/api PR or branch diff against Daniel's personal 
 3. **Apply the rules that fit the diff.** Report violations only; the review body may say in one line which areas were checked and found clean. If you're unsure, ask the question in the comment instead of asserting.
    - **Severity:** lower the default when a rule only loosely fits.
    - **Pre-existing issues:** label them `pre-existing` and make them a nit or put them in the body. Exception: the PR makes the issue load-bearing (e.g. it removes the other guard), or it's a security hole; then use the normal severity.
-   - **Findings outside the checklist** (bugs, stale docs) are welcome. Label them plainly, e.g. `[should-fix] Correctness`.
-4. **Draft inline comments.** One per finding, anchored to the most specific changed line (`path`, `line`, `side: RIGHT`). Body format:
-   ````
-   **[blocker|should-fix|nit] <Rule name>** — <what's wrong and the concrete failure>.
-   ```ruby   (or ```suggestion when it's a drop-in replacement of the anchored lines)
-   <concrete rewrite>
-   ```
-   ````
-   A finding with no line in the diff (e.g. a missing DB constraint or a missing spec) goes in the review body.
+   - **Findings outside the checklist** (bugs, stale docs) are welcome.
+4. **Draft inline comments in Daniel's voice: follow [VOICE.md](VOICE.md).** One per finding, anchored to the most specific changed line (`path`, `line`, `side: RIGHT`).
+   - Severity (the defaults in brackets below) decides the wording and the order, never a tag.
+   - A finding with no line in the diff (e.g. a missing DB constraint or a missing spec) goes in the review body.
 5. **Create a pending (draft) review.** Only the user can see it. They edit and submit it themselves; never submit it for them.
    - **Check first:** GitHub allows one pending review per user per PR. Look for one with `gh api repos/homeroom/api/pulls/<N>/reviews --jq '.[] | select(.state=="PENDING") | .id'`. If one exists, stop and ask the user whether to delete it or skip.
-   - **Create:** `gh api repos/homeroom/api/pulls/<N>/reviews --method POST --input review.json` with `{"commit_id": headRefOid, "body": ..., "comments": [...]}`. **Omit `event`**: that's what keeps the review pending.
+   - **Create:** `gh api repos/homeroom/api/pulls/<N>/reviews --method POST --input review.json` with `{"commit_id": headRefOid, "body": ..., "comments": [...]}`. **Omit `event`**: that's what keeps the review pending. The body starts with `Claude reviewer bot on behalf of Daniel Luna`.
    - **Report:** give the PR link, the number of comments, and the one-line summary of each.
    - **Merged/closed PRs:** don't create a review; show the draft in the terminal instead.
+6. **Follow up on unsure findings.** For each hedged comment, investigate (read the callers, the data in the follower DB, or run the spec), then reply in its thread *inside the pending review* with a terse summary ("Checked: only `GeneratePayoutsWorker` calls this, so it's safe."). Also post any long spec that VOICE.md moved to a follow-up.
+   - Get thread IDs: `gh api graphql -f query='{repository(owner:"homeroom",name:"api"){pullRequest(number:<N>){reviewThreads(first:100){nodes{id comments(first:1){nodes{databaseId}}}}}}}'` and match `databaseId` to the comment IDs from step 5.
+   - Reply: `gh api graphql -f query='mutation($t:ID!,$r:ID!,$b:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$t,pullRequestReviewId:$r,body:$b}){comment{id}}}' -f t=<thread id> -f r=<review node_id> -f b=<reply>`.
+   - If GitHub rejects the reply, show it in the terminal instead.
 
 ## Rules
 

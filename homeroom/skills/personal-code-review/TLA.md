@@ -66,19 +66,22 @@ TLC: MC violated NoDoubleCharge; check+lock holds; check alone / lock alone viol
 
 ## In the review
 
-Add one comment under the matching rule (Atomicity, Retry-safe jobs, Scope…), without mentioning the model:
+Add one comment in [VOICE.md](VOICE.md)'s shape, without mentioning the model. The interleaving is the example:
 
 ````
-**[blocker] Atomicity** — <one-line race summary>:
+What stops <bad outcome> when <actor A> and <actor B> overlap?
+
 1. <actor> <does/reads X>.
 2. <actor> <does/reads Y>.
 3. ...
-=> <bad outcome in app terms>.
 
-<Obvious fix> alone isn't enough: <one line why>. <Short design-level recommendation>:
+<Obvious fix> alone isn't enough - <one line why>. Can we <short design-level fix>?
+
 ```ruby
 <minimal code>
 ```
+
+With that, step 2 <behaves this way> and <bad outcome> can't happen.
 ````
 
 If every config holds, there's nothing to report. Say nothing.
