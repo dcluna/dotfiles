@@ -337,6 +337,7 @@ post-checkout:
           # Rewrite API_DIR in .envrc to match this worktree's dirname
           WORKTREE_BASENAME=$(basename "$PWD")
           sed -i '' "s|export API_DIR=\"/vagrant/api\"|export API_DIR=\"/vagrant/${WORKTREE_BASENAME}\"|" .envrc
+          direnv allow # editing .envrc revokes the approval above
           ln -s $MAIN_GIT_DIR/../api_justfile/Justfile Justfile
           # copy project-local Claude files - mostly for graphify
           ln -s $MAIN_GIT_DIR/.claude/settings.local.json .claude/settings.local.json
