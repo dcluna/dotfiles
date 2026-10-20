@@ -216,9 +216,6 @@ pre-commit:
       tags:
         - qa
         - documentation
-      skip:
-        - merge
-        - rebase
       glob: "*.rb"
       exclude:
         - "spec/**/*.rb"
