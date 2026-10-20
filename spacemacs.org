@@ -4359,6 +4359,14 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
         :custom (pi-coding-agent-executable "omp")
                 (pi-coding-agent-project-trust-policy 'default))
     #+end_src
+** Codex-IDE
+
+#+begin_src emacs-lisp
+(use-package codex-ide
+  :straight (:type git :host github :repo "dgillis/emacs-codex-ide")
+  :init (evil-leader/set-key "o l x" 'codex-ide-menu)
+  :bind ("C-c C-;" . codex-ide-menu))
+#+end_src
 
 ** AI Code interface
 

@@ -2680,6 +2680,10 @@ _u_pdate
 (use-package pi-coding-agent
   :custom (pi-coding-agent-executable "omp")
           (pi-coding-agent-project-trust-policy 'default))
+(use-package codex-ide
+  :straight (:type git :host github :repo "dgillis/emacs-codex-ide")
+  :init (evil-leader/set-key "o l x" 'codex-ide-menu)
+  :bind ("C-c C-;" . codex-ide-menu))
 (use-package ai-code
   :ensure t
   :bind (("C-c m" . ai-code-menu))
