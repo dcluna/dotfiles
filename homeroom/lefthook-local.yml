@@ -26,8 +26,14 @@ pre-commit:
         - merge
         - rebase
       run: |
+        # Only clones this commit adds: --changed keeps a baseline of HEAD's clones in this
+        # worktree's git dir and rebuilds it when HEAD moves. All clone types: exact,
+        # renamed (--ignore-*), similar (--max-gap-lines, --similarity) and semantic.
         TMPDIR=$(mktemp -d)
-        jscpd . --reporters json --output "$TMPDIR" --silent 2>/dev/null
+        jscpd app lib spec --config "${MAIN_GIT_DIR:-.}/.jscpd.json" --absolute \
+          --changed --baseline "$(git rev-parse --git-dir)/jscpd-baseline.json" \
+          --ignore-identifiers --ignore-literals --max-gap-lines 3 --similarity --semantic \
+          --reporters json --output "$TMPDIR" --silent >/dev/null 2>&1
         node "$DOTFILES_DIR/homeroom/jscpd-duplication-check.js" "$TMPDIR/jscpd-report.json" {staged_files}
         STATUS=$?
         rm -rf "$TMPDIR"

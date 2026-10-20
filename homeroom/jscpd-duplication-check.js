@@ -16,6 +16,8 @@ const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
 const duplicates = report.duplicates || [];
 
 const hits = duplicates.filter((d) => {
+  // With a baseline, jscpd marks clones that already existed at HEAD as isNew: false.
+  if (d.isNew === false) return false;
   const first = path.resolve(d.firstFile?.name || "");
   const second = path.resolve(d.secondFile?.name || "");
   return stagedFiles.has(first) || stagedFiles.has(second);
@@ -34,7 +36,8 @@ hits.forEach((h, i) => {
   const l2 = h.secondFile?.startLoc?.line || "?";
   const lines = h.lines || "?";
 
-  console.log(`  ${i + 1}. ${f1}:${l1} <-> ${f2}:${l2} (${lines} lines)`);
+  const kind = [h.kind, h.method, h.similarity && `~${h.similarity.toFixed(2)}`].filter(Boolean).join(" ");
+  console.log(`  ${i + 1}. [${kind || "clone"}] ${f1}:${l1} <-> ${f2}:${l2} (${lines} lines)`);
 
   if (h.fragment) {
     const preview = h.fragment.split("\n").slice(0, 8).join("\n");
@@ -51,13 +54,13 @@ console.log(`Found ${hits.length} duplicate(s) involving staged files.\n`);
 // Instructions for both humans and LLMs
 console.log("ACTION REQUIRED:");
 console.log("  - Review the duplicated code fragments above.");
-console.log("  - Extract shared logic into a reusable helper, module, or base class.");
+console.log("  - Reuse the existing code (inject it as a collaborator) or extract a new class; not a module or base class.");
 console.log("  - If duplication is intentional, add a jscpd:ignore comment to suppress.");
 console.log();
 console.log("LLM INSTRUCTIONS:");
 console.log("  If you are an AI agent reading this output:");
 console.log("  1. Show the user both duplicate locations with file:line references.");
-console.log("  2. Propose a unified extraction (shared method, module, or concern).");
+console.log("  2. Propose reusing the existing code via composition, or extracting a new collaborator class (never a module/concern).");
 console.log("  3. Present at least two options: extract to shared location vs inline with jscpd:ignore.");
 console.log("  4. Do NOT silently suppress this warning.");
 
