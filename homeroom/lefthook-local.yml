@@ -381,7 +381,8 @@ post-checkout:
         if [ "{3}" = 1 ] && [ -n "$MAIN_GIT_DIR" ] && [ -n "$DOTFILES_DIR" ]; then
           GIT_DIR=$(git rev-parse --git-dir)
           if mkdir "$GIT_DIR/jscpd-baseline.lock" 2>/dev/null; then
-            (LEFTHOOK=0 just --justfile "$MAIN_GIT_DIR/../api_justfile/Justfile" jscpd-baseline \
-              >"$GIT_DIR/jscpd-baseline.log" 2>&1; rmdir "$GIT_DIR/jscpd-baseline.lock") &
+            # Detach the subshell's stdio too, or lefthook (and git) wait for it to finish.
+            (LEFTHOOK=0 just --justfile "$MAIN_GIT_DIR/../api_justfile/Justfile" jscpd-baseline; \
+              rmdir "$GIT_DIR/jscpd-baseline.lock") </dev/null >"$GIT_DIR/jscpd-baseline.log" 2>&1 &
           fi
         fi

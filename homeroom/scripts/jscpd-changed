@@ -9,7 +9,13 @@ set -euo pipefail
 out=${1:?usage: jscpd-changed <report-dir> [--rebuild-baseline]}
 baseline="$(git rev-parse --git-dir)/jscpd-baseline.json"
 # Deleting it makes --changed rebuild it from HEAD (--update-baseline would use the working tree).
-[[ ${2:-} == --rebuild-baseline ]] && rm -f "$baseline"
+if [[ ${2:-} == --rebuild-baseline ]]; then
+  rm -f "$baseline"
+else
+  # The post-checkout hook rebuilds the baseline in the background while holding this lock;
+  # wait for it (up to 5 min) instead of starting a second full scan.
+  for _ in $(seq 300); do [[ -d "${baseline%.json}.lock" ]] || break; sleep 1; done
+fi
 
 # Every clone type: exact, renamed (--ignore-*), similar (--max-gap-lines, --similarity), semantic.
 # Exits non-zero whenever clones exist (.jscpd.json's threshold is 0); callers read the report.
