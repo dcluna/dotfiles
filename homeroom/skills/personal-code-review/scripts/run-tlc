@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Translate a PlusCal model and run TLC once per config (MC.cfg + scenarios/*.cfg).
-# Prints one line per config: holds | violated: <what> | error (see <log>).
+# Prints one line per config: holds | violated: <invariants> | error (see <log>).
+# The model's folder name must match its spec: <Name>/<Name>.tla.
 # Usage: run-tlc <model-dir>     e.g. run-tlc ~/Projects/tla-models/UsageCharging
 set -euo pipefail
 
@@ -28,11 +29,13 @@ for cfg in MC.cfg scenarios/*.cfg; do
   log="$logs/$(basename "$cfg" .cfg).log"
   # -metadir keeps TLC's states/ out of the repo; timeout bounds runaway state spaces.
   timeout "${TLC_TIMEOUT:-600}" "$JAVA" -XX:+UseParallelGC -cp "$JAR" tlc2.TLC \
-    -config "$cfg" -workers auto -metadir "$logs/states" -cleanup "$name.tla" >"$log" 2>&1 || true
-  if grep -q "No error has been found" "$log"; then
+    -continue -config "$cfg" -workers auto -metadir "$logs/states" -cleanup "$name.tla" >"$log" 2>&1 || true
+  # -continue lists every broken invariant, but still ends with "No error has been found",
+  # so look for violations first.
+  if v=$(grep -oE "Invariant [A-Za-z0-9_]+ is violated|Deadlock reached|Temporal properties were violated" "$log" | sort -u); then
+    result="violated: $(echo "$v" | sed -E 's/Invariant ([A-Za-z0-9_]+) is violated/\1/' | paste -sd, -)"
+  elif grep -q "No error has been found" "$log"; then
     result=holds
-  elif v=$(grep -m1 -E "is violated|Deadlock reached|Temporal properties were violated" "$log"); then
-    result="violated: ${v#Error: }"
   else
     result="error (see $log)"
   fi

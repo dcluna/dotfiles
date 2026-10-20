@@ -46,7 +46,7 @@ Each candidate fix is a boolean `CONSTANT` that the spec branches on, like `Reco
 ~/.claude/skills/personal-code-review/scripts/run-tlc /Users/danielluna/Projects/tla-models/<Flow>
 ```
 
-It prints `holds` or `violated: <invariant>` for each config. Copy the table into the README.
+It prints `holds` or `violated: <every broken invariant>` for each config. The folder name must match the spec (`<Flow>/<Flow>.tla`). Copy the table into the README.
 
 Prefer, in this order:
 1. A **design** that removes the race: a unique constraint on the claim, one writer for the state, an idempotent upsert, a state-machine guard enforced in the DB.

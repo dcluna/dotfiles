@@ -27,7 +27,7 @@ description: Reviews a homeroom/api PR or branch diff against Daniel's personal 
 5. **Create a pending (draft) review.** Only the user can see it. They edit and submit it themselves; never submit it for them.
    - **Check first:** GitHub allows one pending review per user per PR. Look for one with `gh api repos/homeroom/api/pulls/<N>/reviews --jq '.[] | select(.state=="PENDING") | .id'`. If one exists, stop and ask the user whether to delete it or skip.
    - **Create:** `gh api repos/homeroom/api/pulls/<N>/reviews --method POST --input review.json` with `{"commit_id": headRefOid, "body": ..., "comments": [...]}`. **Omit `event`**: that's what keeps the review pending. The body starts with `Claude reviewer bot on behalf of Daniel Luna`.
-   - **Report:** give the PR link, the number of comments, and the one-line summary of each.
+   - **Report:** give the PR link, the number of comments, and the one-line summary of each. Pending comments come back from REST with `line: null` (only `position`); that's normal, not a failed anchor.
    - **Merged/closed PRs:** don't create a review; show the draft in the terminal instead.
 6. **Follow up on unsure findings.** For each hedged comment, investigate (read the callers, the data in the follower DB, or run the spec), then reply in its thread *inside the pending review* with a terse summary ("Checked: only `GeneratePayoutsWorker` calls this, so it's safe."). Also post any long spec that VOICE.md moved to a follow-up.
    - Get thread IDs: `gh api graphql -f query='{repository(owner:"homeroom",name:"api"){pullRequest(number:<N>){reviewThreads(first:100){nodes{id comments(first:1){nodes{databaseId}}}}}}}'` and match `databaseId` to the comment IDs from step 5.
