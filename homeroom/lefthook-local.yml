@@ -365,3 +365,23 @@ post-checkout:
           printf '%s\n' "$PWD" > ./graphify-out/.graphify_root
           (graphify update app >/dev/null 2>&1) &
         fi
+
+    rebuild-jscpd-baseline:
+      tags:
+        - code-quality
+        - duplication
+      skip:
+        - rebase
+      run: |
+        # Branch checkouts only ({3}=1). The pre-commit jscpd hook would rebuild the baseline
+        # on the next commit anyway (~15s); doing it now in the background keeps commits fast.
+        # --justfile: the worktree's Justfile symlink may not exist yet (hooks run in parallel).
+        # LEFTHOOK=0: nothing jscpd does may re-enter these hooks.
+        # The lock dir keeps a second run (post-checkout fires twice here) from racing the first.
+        if [ "{3}" = 1 ] && [ -n "$MAIN_GIT_DIR" ] && [ -n "$DOTFILES_DIR" ]; then
+          GIT_DIR=$(git rev-parse --git-dir)
+          if mkdir "$GIT_DIR/jscpd-baseline.lock" 2>/dev/null; then
+            (LEFTHOOK=0 just --justfile "$MAIN_GIT_DIR/../api_justfile/Justfile" jscpd-baseline \
+              >"$GIT_DIR/jscpd-baseline.log" 2>&1; rmdir "$GIT_DIR/jscpd-baseline.lock") &
+          fi
+        fi
