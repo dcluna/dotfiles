@@ -17,9 +17,9 @@ else
   for _ in $(seq 300); do [[ -d "${baseline%.json}.lock" ]] || break; sleep 1; done
 fi
 
-# Every clone type: exact, renamed (--ignore-*), similar (--max-gap-lines, --similarity), semantic.
-# Exits non-zero whenever clones exist (.jscpd.json's threshold is 0); callers read the report.
+# Every clone type: .jscpd.json enables renamed (ignoreIdentifiers/ignoreLiterals) and similar
+# (maxGapLines, similarity) clones; semantic stays a flag since a cold run takes ~100s.
+# Callers read the report, so jscpd's own exit code doesn't matter.
 jscpd app lib spec --config "${MAIN_GIT_DIR:-.}/.jscpd.json" --absolute \
-  --changed --baseline "$baseline" \
-  --ignore-identifiers --ignore-literals --max-gap-lines 3 --similarity --semantic \
+  --changed --baseline "$baseline" --semantic \
   --reporters json --output "$out" --silent >/dev/null 2>&1 || true
