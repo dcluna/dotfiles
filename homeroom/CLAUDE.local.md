@@ -148,3 +148,9 @@ end
 ```
 
 Avoid creating modules for code reuse, since they are a different form of inheritance and can pollute the namespace of an object. Using existing modules is OK, as long as the composition approach is worse (when in doubt, ask the user).
+
+## Local gem versions
+
+I use ghq (https://github.com/x-motemen/ghq) to store local copies of some gems I use and like to reference.
+
+The ghq directory is in /Users/danielluna/ghq/. If you need to inspect any gem's source code, try looking there for source code of any of the gems you want to inspect.
