@@ -208,6 +208,10 @@ in
     ".claude/skills" = {
       source = mkSymlink ".claude/skills";
     };
+    ".omp/agent/AGENTS.md" = {
+      source = mkSymlink "homeroom/OMP.md";
+      force = true;
+    };
     ".config/zellij/config.kdl".source = ../zellij-config.kdl;
     ".config/gptcommit/config.toml".source = ../gptcommit/config.toml;
     ".bin/gptcommithook".source = ../gptcommit/gptcommithook;
