@@ -3169,13 +3169,12 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
     comments in code.
 
     #+BEGIN_SRC emacs-lisp
-      (push
-       '("DEPRECATED" . "#cc9393")
-       hl-todo-keyword-faces)
-
-      (push
-       '("LLM"   . "#1BCF66")
-       hl-todo-keyword-faces)
+      (let ((warning-color "#d0bf8f"))
+        (dolist (keyword-face `(("DEPRECATED" . "#cc9393")
+                                ("LLM"   . "#1BCF66")
+                                ("graphql-helper-check" . ,warning-color)
+                                ("rubocop:disable" . ,warning-color)))
+          (push keyword-face hl-todo-keyword-faces)))
     #+END_SRC
 
 ** Time zones
