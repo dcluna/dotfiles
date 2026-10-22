@@ -95,6 +95,19 @@ This is a read-only DB that mirrors the data currently in production. You should
 
 Spec files should avoid mutating state manually (via update!, update_columns or similar), all state modifications should go through GraphQL. If that is not possible, warn the user and provide options, including options that avoid these direct state modifications.
 
+## Mutation testing (Mutineer)
+
+Mutation testing is expensive (minutes to hours per run). Run it once, when the feature is fully built and its specs pass — not after each spec or commit. Then run Mutineer on the source files the feature changed, with the specs that cover them, before you report the work as done. Follow `/Users/danielluna/ghq/github.com/dcluna/dotfiles/homeroom/mutineer.md`.
+
+Pick the mode by checking whether this checkout has Mutineer in its bundle. Run on the host, from the api root:
+
+```sh
+rg -q '^    mutineer \(' Gemfile.lock && echo installed
+```
+
+- Installed (app on Ruby >= 3.4): use the in-process mode ("How to run" in `mutineer.md`).
+- Not installed (app on Ruby < 3.4): use the external `--test-command` mode ("Apps on Ruby < 3.4" in `mutineer.md`, from https://github.com/davidteren/mutineer#apps-on-ruby--34). Do not add the gem to the Gemfile or change the app's Ruby version to get it.
+
 ## Linting
 
 - Before finishing, check what you changed with `bundle exec rubocop --changed --format json`.
