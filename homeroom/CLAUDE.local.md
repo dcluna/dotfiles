@@ -149,6 +149,29 @@ end
 
 Avoid creating modules for code reuse, since they are a different form of inheritance and can pollute the namespace of an object. Using existing modules is OK, as long as the composition approach is worse (when in doubt, ask the user).
 
+## Creating worktrees
+
+Always create git worktrees from the host, never from inside the vagrant VM.
+A worktree created inside the VM (for example `vagrant ssh -- "./worktrees/setup.sh ..."`)
+records `/vagrant/...` paths in git's metadata, so `git worktree list` and other
+tools on the host cannot resolve it.
+
+```sh
+cd /Users/danielluna/Projects/vagrant-devenv/api
+git worktree add ../api-<name> -b <branch> develop
+```
+
+Then run only the container-side setup (databases, bundle) inside the VM against
+the existing directory, e.g.
+`vagrant ssh -- "cd /vagrant/api-<name> && direnv exec . bash -lc 'bin/rails db:create'"`.
+
+If a worktree was already created from inside the VM, fix it from the host:
+
+```sh
+git -C /Users/danielluna/Projects/vagrant-devenv/api worktree repair /Users/danielluna/Projects/vagrant-devenv/api-<name>
+git -C /Users/danielluna/Projects/vagrant-devenv/api worktree list   # must show the /Users/... path
+```
+
 ## Local gem versions
 
 I use ghq (https://github.com/x-motemen/ghq) to store local copies of some gems I use and like to reference.
