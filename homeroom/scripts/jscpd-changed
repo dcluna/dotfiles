@@ -4,6 +4,8 @@
 # The baseline lives in this worktree's git dir; jscpd rebuilds it when HEAD moves.
 # Runs on the host (jscpd isn't installed in vagrant).
 # Usage: jscpd-changed <report-dir> [--rebuild-baseline]
+# JSCPD_PATHS (default: app lib spec) and JSCPD_CONFIG pick what to scan and how (the frontend
+# hook sets both).
 set -euo pipefail
 
 out=${1:?usage: jscpd-changed <report-dir> [--rebuild-baseline]}
@@ -19,13 +21,14 @@ fi
 
 # The worktree's .jscpd.json, else the main checkout's (older worktrees lack the symlink, and
 # MAIN_GIT_DIR is only set under direnv).
-config=.jscpd.json
+config=${JSCPD_CONFIG:-.jscpd.json}
 [[ -f $config ]] || config="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.jscpd.json"
 
 # Every clone type: .jscpd.json enables renamed (ignoreIdentifiers/ignoreLiterals) and similar
 # (maxGapLines, similarity) clones; semantic stays a flag since a cold run takes ~100s.
 # jscpd exits non-zero whenever clones exist, so only a missing report means it failed.
-jscpd app lib spec --config "$config" --absolute \
+# shellcheck disable=SC2086 # JSCPD_PATHS is a space-separated list
+jscpd ${JSCPD_PATHS:-app lib spec} --config "$config" --absolute \
   --changed --baseline "$baseline" --semantic \
   --reporters json --output "$out" --silent >"$out/jscpd.log" 2>&1 || true
 if [[ ! -f "$out/jscpd-report.json" ]]; then
