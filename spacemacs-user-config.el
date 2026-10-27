@@ -2699,6 +2699,11 @@ _u_pdate
   ;; Optional: Set up Magit integration for AI commands in Magit popups
   (with-eval-after-load 'magit
     (ai-code-magit-setup-transients)))
+(use-package hutch
+  :straight (hutch :host github :repo "adjaecent/magit-hutch")
+  :config
+  (setq hutch-backend
+        (gptel-make-openai-oauth "OpenAI")))
 (defun dotfiles/home-manager-switch ()
   "Run home-manager switch using the current system flake from the dotfiles directory."
   (interactive)

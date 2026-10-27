@@ -4388,6 +4388,20 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
           (ai-code-magit-setup-transients)))
     #+end_src
 
+** Magit-hutch (AI code reviews)
+
+   https://kitallis.in/p/hutch-a-local-code-review-interface-for-magit/
+
+   https://github.com/adjaecent/magit-hutch
+
+   #+begin_src emacs-lisp
+     (use-package hutch
+       :straight (hutch :host github :repo "adjaecent/magit-hutch")
+       :config
+       (setq hutch-backend
+             (gptel-make-openai-oauth "OpenAI")))
+   #+end_src
+
 ** Nix Home Manager
 
     #+begin_src emacs-lisp
