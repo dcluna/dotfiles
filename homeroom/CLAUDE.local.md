@@ -164,6 +164,32 @@ Avoid creating modules for code reuse, since they are a different form of inheri
 
 ## Creating worktrees
 
+When I ask for a worktree, use a colocated jj workspace if one is available. Follow the
+`jj-workspaces` skill (`~/.claude/skills/jj-workspaces/SKILL.md`) for the availability
+check and the jj workflow. Here, on the host:
+
+```sh
+cd /Users/danielluna/Projects/vagrant-devenv/api
+jj git fetch
+jj workspace add --colocate --name api-<name> -r develop@origin ../api-<name>
+jj -R ../api-<name> bookmark create <branch> -r @
+```
+
+Then run the VM-side setup against that directory. `setup.sh` sees the directory
+already exists, skips `git worktree add`, and does the rest (worktree lock, `.envrc`,
+databases). Pass `--as <name>` when `<name>` differs from `<branch>`, so it finds
+`api-<name>`:
+
+```sh
+cd /Users/danielluna/Projects/vagrant-devenv
+vagrant ssh -- "cd /vagrant && ./worktrees/setup.sh api <branch> --as <name>"
+```
+
+To tear it down, run `worktrees/teardown.sh` as usual, then on the host
+`jj workspace forget api-<name>` from the main `api` checkout.
+
+If jj colocation isn't available, use the git steps below.
+
 Always create git worktrees from the host, never from inside the vagrant VM.
 A worktree created inside the VM (for example `vagrant ssh -- "./worktrees/setup.sh ..."`)
 records `/vagrant/...` paths in git's metadata, so `git worktree list` and other
