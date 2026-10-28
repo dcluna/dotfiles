@@ -1,4 +1,4 @@
-{ config, lib, pkgs, tmux35pkgs, jscpdPkgs, ... }:
+{ config, lib, pkgs, tmux35pkgs, jjPkgs, jscpdPkgs, ... }:
 
 let
   # extraNodePackages = import ./node/default.nix {};
@@ -171,7 +171,7 @@ in
     pkgs.sentry-cli
     oauth2c-raw
     pkgs.pandoc
-    pkgs.jujutsu
+    jjPkgs.jujutsu
     pkgs.pi-coding-agent
     pkgs.papertrail
     pkgs.sqlfluff
