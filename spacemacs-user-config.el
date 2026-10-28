@@ -882,7 +882,7 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
         '(
           ("union" . #x222a)
           ;; ("distinct" . (vector #x2203 #x0021 4 4))
-          ("distinct" . (list '(Br . Bl) #x2203 #x0021))
+          ("distinct" . (#x2203 (Br . Bl) #x0021))
           ("count" . #x23)
           ("null" . #x2205)
           ("left join" . #x27d5)
