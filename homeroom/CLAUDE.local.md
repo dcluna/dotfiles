@@ -172,8 +172,10 @@ check and the jj workflow. Here, on the host:
 cd /Users/danielluna/Projects/vagrant-devenv/api
 jj git fetch
 jj workspace add --colocate --name api-<name> -r develop@origin ../api-<name>
-jj -R ../api-<name> bookmark create <branch> -r @
+git -C ../api-<name> switch -c <branch>
 ```
+
+Commit with git in the workspace, so lefthook runs.
 
 Then run the VM-side setup against that directory. `setup.sh` sees the directory
 already exists, skips `git worktree add`, and does the rest (worktree lock, `.envrc`,
