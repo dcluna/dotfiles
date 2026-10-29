@@ -1,6 +1,6 @@
 ---
 name: personal-code-review
-description: Reviews a homeroom/api PR or branch diff against Daniel's personal checklist (composition, DB constraints, scope/roles, set-based ops, framework-first, external API quotas/throttling, security/ID leaks, transactions, Sidekiq jobs (retries, dead set, args, concurrency), callbacks, migrations, new duplication via jscpd), model-checks concurrent/temporal flows with TLA+, and drafts inline GitHub PR comments. Use when the user asks for "my review", "personal code review", or to review a homeroom PR/branch against their standards.
+description: Reviews a homeroom/api PR or branch diff against Daniel's personal checklist (composition, DB constraints, scope/roles, set-based ops, framework-first, external API quotas/throttling, security/ID leaks, transactions, Sidekiq jobs (retries, dead set, args, concurrency), API surface, callbacks, migrations, new duplication via jscpd), model-checks concurrent/temporal flows with TLA+, and drafts inline GitHub PR comments. Use when the user asks for "my review", "personal code review", or to review a homeroom PR/branch against their standards.
 ---
 
 # Personal Code Review
@@ -70,8 +70,11 @@ Default severity is in brackets. Good/bad examples are in [REFERENCE.md](REFEREN
 
 17. **Untrusted input steering auth or outbound calls** [blocker]: verify JWTs and signatures (never `JWT.decode(t, nil, false)` for a trust decision). Allowlist outbound URLs/hosts that come from client input (SSRF). Never derive identity from a response the client can redirect.
 
+17a. **Minimal API surface** [should-fix]: for every new GraphQL type, field or mutation, ask "why does this need to be exposed?" Flag it when the client design already makes it unnecessary (e.g. clients get async results keyed by an id, so there's no need for a server query listing in-flight work).
+
 **Specs and hygiene**
 18. **Role matrix** [should-fix]: when the change depends on the user's role or grants new access, specs cover each relevant app-level role with positive and negative cases.
 19. **Specs must be able to fail** [should-fix]: assertions must fail on empty or nil data (e.g. `not_to be_empty` before `all(...)`). Flag negative cases that are deleted or flipped without a replacement negative case.
+    - **Test code behaves like prod:** flag test-only branches in shared code or helpers that change the result's shape (indifferent hashes, symbolized keys, extra serialization) or stubs that return shapes prod never returns. A symbol lookup that passes in specs returns nil in prod.
 20. **Description and docs** [nit]: the PR description matches the diff, and comments/docs on components the PR changes are still true.
 21. **Duplication and complexity** [should-fix]: new clones and complexity growth from `dup-report`. Reuse existing code before extracting anything new, never via a module. Details in [JSCPD.md](JSCPD.md).
