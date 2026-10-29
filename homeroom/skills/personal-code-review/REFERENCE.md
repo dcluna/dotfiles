@@ -140,29 +140,6 @@ ActiveRecord::Base.transaction do
 end
 ```
 
-## 12. Retry-safe jobs
-
-```ruby
-# bad — Stripe succeeds, update! fails, retry double-charges
-def perform(installment_id)
-  installment = Installment.find(installment_id)
-  Stripe::PaymentIntent.create(amount: installment.amount_cents)
-  installment.update!(paid_at: Time.current)
-end
-
-# good
-sidekiq_options lock: :until_executed
-
-def perform(installment_id)
-  installment = Installment.find(installment_id)
-  return if installment.paid_at?
-
-  Stripe::PaymentIntent.create({ amount: installment.amount_cents },
-                               { idempotency_key: "installment-#{installment.id}" })
-  installment.update!(paid_at: Time.current)
-end
-```
-
 ## 13. Error handling
 
 ```ruby

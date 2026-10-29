@@ -1,6 +1,6 @@
 ---
 name: personal-code-review
-description: Reviews a homeroom/api PR or branch diff against Daniel's personal checklist (composition, DB constraints, scope/roles, set-based ops, framework-first, external API quotas/throttling, security/ID leaks, transactions, job idempotency, callbacks, migrations, new duplication via jscpd), model-checks concurrent/temporal flows with TLA+, and drafts inline GitHub PR comments. Use when the user asks for "my review", "personal code review", or to review a homeroom PR/branch against their standards.
+description: Reviews a homeroom/api PR or branch diff against Daniel's personal checklist (composition, DB constraints, scope/roles, set-based ops, framework-first, external API quotas/throttling, security/ID leaks, transactions, Sidekiq jobs (retries, dead set, args, concurrency), callbacks, migrations, new duplication via jscpd), model-checks concurrent/temporal flows with TLA+, and drafts inline GitHub PR comments. Use when the user asks for "my review", "personal code review", or to review a homeroom PR/branch against their standards.
 ---
 
 # Personal Code Review
@@ -12,7 +12,7 @@ description: Reviews a homeroom/api PR or branch diff against Daniel's personal 
    - For each changed model/migration, check `db/schema.rb` (or `db/structure.sql`) for the matching constraints.
    - For GraphQL fields, read the type's authorization.
    - For loops, jobs and shared code (validators, configs, concerns), list **every caller** and the role behind each one.
-   - For job error handling, read `sidekiq_options` (the retry count).
+   - **Sidekiq:** if the diff touches a worker, a `perform_async` call site, or code that runs inside a job, apply [SIDEKIQ.md](SIDEKIQ.md) too.
    - Compare the PR description's claims to the diff.
    - Before suggesting code, verify the methods it calls exist. Otherwise mark them as assumptions.
    - **Duplication and complexity:** run `dup-report` in a worktree of the PR branch per [JSCPD.md](JSCPD.md).
@@ -59,9 +59,8 @@ Default severity is in brackets. Good/bad examples are in [REFERENCE.md](REFEREN
     - Values derived automatically (slugs, defaults) need a recovery path for blank input or collisions.
     - Flag unscoped `Model.find(client_input)` (IDOR); find through the current user/org's association.
 11. **Atomicity and side effects** [blocker]: related writes go in one transaction. Jobs, mail and external calls inside a transaction move to `after_commit` (after_commit_everywhere). Check that save results and guards actually gate the code that follows.
-12. **Jobs are retry-safe** [blocker]: a re-run must give the same result (idempotency keys for Stripe/external writes, guards on already-done state). Use sidekiq-unique-jobs `lock:` when concurrent runs conflict.
-13. **Error handling** [should-fix]: rescue specific classes. Never swallow silently: re-raise, or report to Sentry with context. In jobs, retry transient errors and discard/report permanent ones.
-    - `retry: 0`/cron jobs that suppress errors need a signal for sustained failure (a Sentry cron monitor, or an alert on N consecutive failures).
+12. **Sidekiq jobs**: retries, terminal states, rescues, args, concurrency, routing and job specs follow [SIDEKIQ.md](SIDEKIQ.md) (rules S1-S9).
+13. **Error handling** [should-fix]: rescue specific classes. Never swallow silently: re-raise, or report to Sentry with context. Errors inside jobs follow [SIDEKIQ.md](SIDEKIQ.md).
     - Global changes (`before_send`, `excluded_exceptions`, log levels): state everything they affect.
 14. **External APIs** [should-fix]: wrap in a client object. Limits stated in comments (max window, page size) must be enforced in code or handled by splitting the request. Quotas are env-backed constants whose default is the documented limit, with a comment giving the doc URL and an "as of" date: `DAILY_QUOTA = ENV.fetch("BLACKBAUD_DAILY_QUOTA", 1000).to_i`. The Throttleable/redis-throttle config reads those constants. New or changed client methods get VCR specs (`spec/cassettes/`). Cassettes need representative, non-empty data with secrets and PII redacted.
 
