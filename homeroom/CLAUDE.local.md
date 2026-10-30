@@ -184,9 +184,7 @@ missing, set it from the main `api` checkout:
 jj config set --repo aliases.wsadd '["util", "exec", "--", "/Users/danielluna/ghq/github.com/dcluna/dotfiles/homeroom/jj-workspace-add"]'
 ```
 
-Commit with jj, and run lefthook's pre-commit hooks by hand first, as the skill
-describes. Use `direnv exec . lefthook …`: the workspace's `.envrc` points
-`LEFTHOOK_CONFIG` at the main checkout's `lefthook.yml`.
+Commit with jj, following "Committing with jj" below.
 
 Then run the VM-side setup against that directory. `setup.sh` sees the directory
 already exists, skips `git worktree add`, and does the rest (worktree lock, `.envrc`,
@@ -222,6 +220,25 @@ If a worktree was already created from inside the VM, fix it from the host:
 ```sh
 git -C /Users/danielluna/Projects/vagrant-devenv/api worktree repair /Users/danielluna/Projects/vagrant-devenv/api-<name>
 git -C /Users/danielluna/Projects/vagrant-devenv/api worktree list   # must show the /Users/... path
+```
+
+## Committing with jj
+
+jj never runs git hooks. Before every `jj commit` (or `jj describe` that finishes a
+change), run the pre-commit hooks from `lefthook.yml` and `homeroom/lefthook-local.yml`
+on the change's files:
+
+```sh
+jj precommit                      # all pre-commit hooks
+jj precommit --command rubocop    # extra args go to `lefthook run`
+```
+
+Commit only when it exits 0. If a hook fails, fix the cause and run it again; don't
+skip hooks unless I say so. `jj precommit` runs `homeroom/jj-precommit` from the
+dotfiles. If the alias is missing, set it from the main `api` checkout:
+
+```sh
+jj config set --repo aliases.precommit '["util", "exec", "--", "/Users/danielluna/ghq/github.com/dcluna/dotfiles/homeroom/jj-precommit"]'
 ```
 
 ## Local gem versions

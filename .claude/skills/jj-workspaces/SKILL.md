@@ -69,7 +69,9 @@ creates the workspace and runs that setup.
   `direnv exec . lefthook …`, so it picks up settings such as
   `LEFTHOOK_CONFIG`. A non-zero exit means a hook failed. Fix the problem and run
   it again before committing. Skip this step if the workspace has no lefthook
-  config (`lefthook.yml` and friends).
+  config (`lefthook.yml` and friends). If the repo defines a `precommit` alias
+  (`jj config get aliases.precommit`), run `jj precommit` instead; it does all of
+  this.
 - Commit: `jj commit -m "<message>"`.
 - **Bookmarks don't move on their own.** After committing, move the branch:
   `jj bookmark set <branch> -r @-`.
