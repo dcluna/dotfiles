@@ -45,6 +45,12 @@ jj bookmark create <branch> -r @     # only for a new branch
 continue an existing branch, use the branch name, and jj starts a new empty
 change on top of it.
 
+jj doesn't run git's `post-checkout` hook, so setup that `git worktree add`
+triggers (copying env files and so on) won't happen. If the repo defines a
+`wsadd` alias (`jj config get aliases.wsadd`), use
+`jj wsadd ../<dir> --name <name> -r <base>` instead of `jj workspace add`. It
+creates the workspace and runs that setup.
+
 ## 3. Work in it
 
 - Git's `HEAD` is **detached** at `@-`. That's expected, so don't "fix" it with
@@ -59,7 +65,9 @@ change on top of it.
   ```
 
   The list must be NUL-separated, because lefthook reads a newline-separated
-  list as one path. A non-zero exit means a hook failed. Fix the problem and run
+  list as one path. If the workspace has an `.envrc`, run lefthook as
+  `direnv exec . lefthook …`, so it picks up settings such as
+  `LEFTHOOK_CONFIG`. A non-zero exit means a hook failed. Fix the problem and run
   it again before committing. Skip this step if the workspace has no lefthook
   config (`lefthook.yml` and friends).
 - Commit: `jj commit -m "<message>"`.
