@@ -171,12 +171,22 @@ check and the jj workflow. Here, on the host:
 ```sh
 cd /Users/danielluna/Projects/vagrant-devenv/api
 jj git fetch
-jj workspace add --colocate --name api-<name> -r develop@origin ../api-<name>
+jj wsadd ../api-<name> --name api-<name> -r develop@origin
 jj -R ../api-<name> bookmark create <branch> -r @
 ```
 
+`jj wsadd` runs `homeroom/jj-workspace-add` from the dotfiles. It creates the
+colocated workspace, then runs the lefthook `post-checkout` that `git worktree add`
+would (copy-env-files, VM databases, graphify, jscpd baseline). If the alias is
+missing, set it from the main `api` checkout:
+
+```sh
+jj config set --repo aliases.wsadd '["util", "exec", "--", "/Users/danielluna/ghq/github.com/dcluna/dotfiles/homeroom/jj-workspace-add"]'
+```
+
 Commit with jj, and run lefthook's pre-commit hooks by hand first, as the skill
-describes.
+describes. Use `direnv exec . lefthook …`: the workspace's `.envrc` points
+`LEFTHOOK_CONFIG` at the main checkout's `lefthook.yml`.
 
 Then run the VM-side setup against that directory. `setup.sh` sees the directory
 already exists, skips `git worktree add`, and does the rest (worktree lock, `.envrc`,
