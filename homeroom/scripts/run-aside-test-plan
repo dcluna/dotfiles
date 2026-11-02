@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# Run an aside test plan, screenshot the agent's browser tab while it runs,
+# and stitch the screenshots into a video. Saves the video, a timestamped
+# transcript, and the PASS/FAIL table side by side.
+#
+# Only the agent's own test tab is captured. The plan must tell the agent to
+# open it with openTab() and print `TEST_TAB=<targetId>`; the capture follows
+# the latest such line. Other tabs (yours, or other runs' tabs) never end up
+# in the video, so several runs can record at the same time.
+#
+# Usage:
+#   run-aside-test-plan [plan.md] [output-dir]
+#
+# Environment:
+#   INTERVAL_MS=1000  time between screenshots
+#   CHUNK_SECONDS=30  how long one `aside repl` capture call runs (repl calls time out at 120s)
+#   WIDTH=1728        width of the output video
+#   FPS=10            frame rate of the output video (screenshots are held until the next one)
+#   EFFORT=high       aside --effort
+#   ASIDE_SESSIONS=~/.aside/u/0/sessions   where aside repl sessions write their files
+#   LOOM=1            skip screenshots; you start and stop Loom yourself
+set -euo pipefail
+
+PLAN=${1:-/Users/danielluna/Projects/cancellation-policies-organizer-test-plan.md}
+OUT=${2:-$HOME/Movies/aside-tests/$(basename "$PLAN" .md)-$(date +%Y%m%d-%H%M%S)}
+INTERVAL_MS=${INTERVAL_MS:-1000}
+CHUNK_SECONDS=${CHUNK_SECONDS:-30}
+WIDTH=${WIDTH:-1728}
+FPS=${FPS:-10}
+EFFORT=${EFFORT:-high}
+
+# {{KEY}} placeholders in the plan come from <plan>.local.env (KEY=value lines), kept out of git
+PLAN_TEXT=$(python3 - "$PLAN" "${PLAN%.md}.local.env" <<'PY'
+import os, re, sys
+plan, local = sys.argv[1], sys.argv[2]
+text = open(plan).read()
+values = {}
+if os.path.exists(local):
+    for line in open(local):
+        line = line.strip()
+        if line and not line.startswith('#') and '=' in line:
+            key, value = line.split('=', 1)
+            values[key.strip()] = value.strip()
+text = re.sub(r'\{\{([A-Z0-9_]+)\}\}', lambda m: values.get(m.group(1), m.group(0)), text)
+missing = sorted(set(re.findall(r'\{\{([A-Z0-9_]+)\}\}', text)))
+if missing:
+    sys.exit(f"Missing values for {', '.join(missing)} in {local}")
+print(text, end='')
+PY
+)
+ASIDE_SESSIONS=${ASIDE_SESSIONS:-$HOME/.aside/u/0/sessions}
+
+RUN_ID=$(date +%s)$$
+mkdir -p "$OUT/frames"
+VIDEO="$OUT/recording.mp4"
+RAW="$OUT/transcript.raw.log"
+TRANSCRIPT="$OUT/transcript.log"
+RESULTS="$OUT/results.md"
+CAPTURE_LOG="$OUT/capture.log"
+STOP_FILE="$OUT/.stop-capture"
+
+strip_ansi() { perl -pe 'BEGIN { $| = 1 } s/\e\[[0-9;?]*[A-Za-z]//g; s/\r//g'; }
+now_ms() { python3 -c 'import time; print(int(time.time() * 1000))'; }
+
+announced_tab() {
+  { grep -aoE 'TEST_TAB=[0-9A-Fa-f]{16,}' "$RAW" 2> /dev/null || true; } | tail -1 | cut -d= -f2
+}
+
+capture_chunk_code() {
+  local tab=$1
+  cat <<JS
+const end = Date.now() + ${CHUNK_SECONDS} * 1000;
+let saved = 0;
+let testTab = null;
+while (Date.now() < end) {
+  try {
+    testTab = testTab || await attachBrowserTab('${tab}');
+    await testTab.screenshot({ path: 'asidecap-${RUN_ID}-' + Date.now() + '.png' });
+    saved++;
+  } catch (error) {
+    console.log('capture skipped: ' + String(error).slice(0, 120));
+    testTab = null;
+  }
+  await sleep(${INTERVAL_MS});
+}
+console.log('saved ' + saved + ' frames of tab ${tab} in ' + pwd);
+JS
+}
+
+run_in_pty() {
+  python3 - "$@" <<'PY'
+import os, pty, subprocess, sys
+master, slave = pty.openpty()
+proc = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=slave, stderr=slave, close_fds=True)
+os.close(slave)
+while True:
+    try:
+        data = os.read(master, 4096)
+    except OSError:
+        break
+    if not data:
+        break
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+sys.exit(proc.wait())
+PY
+}
+
+capture_loop() {
+  local tab
+  while [[ ! -e "$STOP_FILE" ]]; do
+    tab=$(announced_tab)
+    if [[ -z "$tab" ]]; then
+      sleep 1
+      continue
+    fi
+    aside repl "$(capture_chunk_code "$tab")" >> "$CAPTURE_LOG" 2>&1 || sleep 1
+  done
+}
+
+start_capture() {
+  if [[ -n "${LOOM:-}" ]]; then
+    read -r -p "Start the Loom recording of the Aside Browser window, then press Enter... "
+    return
+  fi
+  capture_loop &
+  CAPTURE_PID=$!
+}
+
+stop_capture() {
+  if [[ -n "${LOOM:-}" ]]; then
+    echo "Stop the Loom recording now."
+    return
+  fi
+  touch "$STOP_FILE"
+  if [[ -n "${CAPTURE_PID:-}" ]]; then
+    pkill -P "$CAPTURE_PID" 2> /dev/null || true
+    kill "$CAPTURE_PID" 2> /dev/null || true
+    wait "$CAPTURE_PID" 2> /dev/null || true
+  fi
+  CAPTURE_PID=""
+}
+
+collect_frames() {
+  find "$ASIDE_SESSIONS" -name "asidecap-${RUN_ID}-*.png" -exec mv {} "$OUT/frames/" \; 2> /dev/null || true
+}
+
+stitch_video() {
+  local list="$OUT/frames.ffconcat"
+  python3 - "$OUT/frames" "$list" "$STARTED_MS" "$ENDED_MS" "$INTERVAL_MS" <<'PY'
+import os, re, sys
+frames_dir, list_path, started, ended, interval = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+frames = []
+for name in os.listdir(frames_dir):
+    match = re.search(r'-(\d+)\.png$', name)
+    if match and started <= int(match.group(1)) <= ended:
+        frames.append((int(match.group(1)), os.path.join(frames_dir, name)))
+frames.sort()
+if not frames:
+    sys.exit("no frames captured")
+with open(list_path, "w") as out:
+    out.write("ffconcat version 1.0\n")
+    for index, (taken, path) in enumerate(frames):
+        until = frames[index + 1][0] if index + 1 < len(frames) else min(ended, taken + interval)
+        out.write(f"file '{path}'\nduration {max(until - taken, 1) / 1000:.3f}\n")
+    out.write(f"file '{frames[-1][1]}'\n")
+print(f"{len(frames)} frames")
+PY
+  ffmpeg -nostdin -loglevel error -y -f concat -safe 0 -i "$list" \
+    -vf "fps=${FPS},scale=${WIDTH}:-2:force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p" \
+    -c:v libx264 -preset veryfast -crf 26 -movflags +faststart "$VIDEO"
+}
+
+timestamp_lines() {
+  local started=$1
+  while IFS= read -r line; do
+    local elapsed=$(( $(date +%s) - started ))
+    printf '[%02d:%02d] %s\n' $(( elapsed / 60 )) $(( elapsed % 60 )) "$line"
+  done
+}
+
+trap stop_capture EXIT
+
+start_capture
+STARTED=$(date +%s)
+STARTED_MS=$(now_ms)
+echo "Capturing the agent's tab every ${INTERVAL_MS}ms. Running aside with $PLAN"
+
+set +e
+run_in_pty aside exec --effort "$EFFORT" "$PLAN_TEXT" 2>&1 | tee "$RAW" | strip_ansi | timestamp_lines "$STARTED" | tee "$TRANSCRIPT"
+ASIDE_EXIT=${PIPESTATUS[0]}
+set -e
+
+ENDED_MS=$(now_ms)
+stop_capture
+trap - EXIT
+
+VIDEO_NOTE="recorded in Loom"
+if [[ -z "${LOOM:-}" ]]; then
+  sleep 2
+  collect_frames
+  echo "Stitching the screenshots into a video..."
+  if FRAME_COUNT=$(stitch_video); then
+    VIDEO_NOTE="$VIDEO ($FRAME_COUNT; screenshots in $OUT/frames)"
+  else
+    VIDEO_NOTE="not created; see $CAPTURE_LOG"
+  fi
+fi
+
+SESSION=$(strip_ansi < "$RAW" | sed -nE 's/.*created new session: ([A-Za-z0-9]+).*/\1/p' | head -1)
+TABLE=$(strip_ansi < "$RAW" | sed -n '/=== RESULTS ===/,/=== END RESULTS ===/p' | sed '1d;$d')
+
+{
+  echo "# $(basename "$PLAN" .md)"
+  echo
+  echo "- Run: $(date -r "$STARTED" '+%Y-%m-%d %H:%M:%S')"
+  echo "- aside exit code: $ASIDE_EXIT"
+  echo "- aside session: ${SESSION:-unknown}"
+  echo "- Video: $VIDEO_NOTE"
+  echo "- Timestamped transcript (times match the video): $TRANSCRIPT"
+  echo
+  echo "## Results"
+  echo
+  if [[ -n "$TABLE" ]]; then
+    echo "$TABLE"
+  else
+    echo "The agent did not print a results block. See the transcript."
+  fi
+} > "$RESULTS"
+
+echo
+cat "$RESULTS"
+echo
+echo "Saved in $OUT"
+exit "$ASIDE_EXIT"
