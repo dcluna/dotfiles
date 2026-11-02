@@ -1,11 +1,23 @@
 ;;; Directory Local Variables         -*- no-byte-compile: t; -*-
 ;;; For more information see (info "(emacs) Directory Variables")
 
-((ruby-mode . ((eval . (setq projectile-rails-custom-console-command
+((ruby-mode . ((eval . (defun vagrant-devenv--send-env-args ()
+                         "Return `vagrant ssh' args forwarding the variables `use_age' decrypted.
+AGE_ENV_VARS holds their names; SendEnv carries the values in the ssh
+environment, keeping them out of ps and compile buffers."
+                         (envrc-mode 1)
+                         (let ((names (split-string (or (getenv "AGE_ENV_VARS") ""))))
+                           (if names
+                               (concat " -- " (mapconcat (lambda (name)
+                                                           (concat "-o SendEnv=" (shell-quote-argument name)))
+                                                         names " "))
+                             ""))))
+               (eval . (setq projectile-rails-custom-console-command
                              (let ((rel-path (dcl/vagrant-relative-path
                                               (locate-dominating-file default-directory "Gemfile"))))
-                               (format "vagrant ssh -c \"cd %s && direnv exec . bundle exec rails c\""
-                                       (shell-quote-argument rel-path)))))
+                               (format "vagrant ssh -c \"cd %s && direnv exec . bundle exec rails c\"%s"
+                                       (shell-quote-argument rel-path)
+                                       (vagrant-devenv--send-env-args)))))
                (robe-ruby-path . "/vagrant/.robe-lib")
                (eval . (setq-local robe-port (or
                                               (progn
@@ -53,9 +65,10 @@
                          (defun vagrant-devenv-api--rspec-vagrant-wrapper-advice (orig-fn command)
                            "Inject direnv exec . into rspec command inside Vagrant."
                            (if (rspec-vagrant-p)
-                               (format "vagrant ssh -c 'cd %s; direnv exec . %s'"
+                               (format "vagrant ssh -c 'cd %s; direnv exec . %s'%s"
                                        (shell-quote-argument rspec-vagrant-cwd)
-                                       command)
+                                       command
+                                       (vagrant-devenv--send-env-args))
                              (funcall orig-fn command)))
                          (advice-add 'rspec--vagrant-wrapper :around
                                      #'vagrant-devenv-api--rspec-vagrant-wrapper-advice)))
@@ -110,9 +123,10 @@ When called with a prefix argument (C-u), prompt whether to use Vagrant."
                                  (let* ((rel-path (dcl/vagrant-relative-path
                                                    (locate-dominating-file default-directory "Gemfile")))
                                         (default-directory vagrantfile-dir)
-                                        (vagrant-cmd (format "vagrant ssh -c \"cd %s && direnv exec . %s\""
+                                        (vagrant-cmd (format "vagrant ssh -c \"cd %s && direnv exec . %s\"%s"
                                                              (shell-quote-argument rel-path)
-                                                             (replace-regexp-in-string "\"" "\\\\\"" cmd))))
+                                                             (replace-regexp-in-string "\"" "\\\\\"" cmd)
+                                                             (vagrant-devenv--send-env-args))))
                                    (funcall orig-fn vagrant-cmd))
                                (funcall orig-fn cmd))))
                          (advice-add 'bundle-command :around
