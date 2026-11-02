@@ -83,6 +83,7 @@ in
     pkgs.asciinema
     pkgs.csvkit
     pkgs.direnv
+    pkgs.rage
     pkgs.htop
     pkgs.httpie
     pkgs.jq
@@ -230,6 +231,7 @@ in
     };
     ".bashrc.d/mise.sh".source = ../mise.bash;
     ".bashrc.d/direnv.sh".source = ../direnv.bash;
+    ".config/direnv/direnvrc".source = mkSymlink "direnv/direnvrc";
     ".bashrc.d/atuin.sh".source = ../atuin.bash;
     ".bashrc.d/emacs.sh".source = ../emacs.bash;
     ".opencode.json".source = ../opencode/opencode.json;

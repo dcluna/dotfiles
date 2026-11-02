@@ -1,0 +1,23 @@
+# Load dotenv-style variables from an age-encrypted file, decrypted with rage.
+#
+#   use_age [file] [identity]
+#
+# file defaults to .envrc.age; identity defaults to $AGE_IDENTITY, then
+# ~/.config/age/key.txt. The plaintext is parsed as dotenv (not eval'd as
+# shell), so the encrypted file can't run commands. Create one with:
+#
+#   rage -e -i ~/.config/age/key.txt -o .envrc.age plain.env && rm plain.env
+use_age() {
+  local path=${1:-.envrc.age}
+  local identity=${2:-${AGE_IDENTITY:-$HOME/.config/age/key.txt}}
+  local plaintext
+
+  watch_file "$path"
+  [ -f "$path" ] || return 0
+
+  plaintext=$(rage -d -i "$identity" "$path") || {
+    log_error "use_age: failed to decrypt $path"
+    return 1
+  }
+  eval "$("$direnv" dotenv bash /dev/stdin <<<"$plaintext")"
+}
