@@ -23,4 +23,9 @@ use_age() {
     return 1
   }
   eval "$("$direnv" dotenv bash /dev/stdin <<<"$plaintext")"
+
+  # Names only, never values: lets tools forward these with ssh SendEnv.
+  local names
+  names=$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=.*/\2/p' <<<"$plaintext" | tr '\n' ' ')
+  export AGE_ENV_VARS="${AGE_ENV_VARS:+$AGE_ENV_VARS }${names% }"
 }
