@@ -3,7 +3,8 @@
 #   use_age [file] [identity]
 #
 # file defaults to .envrc.age; identity defaults to $AGE_IDENTITY, then
-# ~/.config/age/key.txt. The plaintext is parsed as dotenv (not eval'd as
+# ~/.config/age/key.txt. Passphrase prompts use $PINENTRY_PROGRAM, defaulting
+# to pinentry-mac. The plaintext is parsed as dotenv (not eval'd as
 # shell), so the encrypted file can't run commands. Create one with:
 #
 #   rage -e -i ~/.config/age/key.txt -o .envrc.age plain.env && rm plain.env
@@ -15,7 +16,8 @@ use_age() {
   watch_file "$path"
   [ -f "$path" ] || return 0
 
-  plaintext=$(rage -d -i "$identity" "$path") || {
+  # direnv has no tty, so a passphrase-protected identity needs a GUI prompt.
+  plaintext=$(PINENTRY_PROGRAM=${PINENTRY_PROGRAM:-pinentry-mac} rage -d -i "$identity" "$path") || {
     log_error "use_age: failed to decrypt $path"
     return 1
   }
