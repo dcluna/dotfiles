@@ -2696,10 +2696,12 @@ _u_pdate
     (ai-code-magit-setup-transients)))
 (use-package hutch
   :straight (hutch :host github :repo "adjaecent/magit-hutch")
+  :after magit
   :config
   (setq hutch-backend
-        ;; hutch uses the first model; the Codex endpoint rejects gpt-5.5
-        (gptel-make-openai-oauth "OpenAI" :models '(gpt-6-sol))))
+        (gptel-make-openai-oauth "OpenAI" :models (list "gpt-6-sol")))
+  (setq hutch-enabled-tools '(read-file search-codebase surrounding-context))
+  (hutch-add-review-binding))
 (defun dotfiles/home-manager-switch ()
   "Run home-manager switch using the current system flake from the dotfiles directory."
   (interactive)

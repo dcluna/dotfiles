@@ -4397,9 +4397,12 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
    #+begin_src emacs-lisp
      (use-package hutch
        :straight (hutch :host github :repo "adjaecent/magit-hutch")
+       :after magit
        :config
        (setq hutch-backend
-             (gptel-make-openai-oauth "OpenAI")))
+             (gptel-make-openai-oauth "OpenAI" :models (list "gpt-6-sol")))
+       (setq hutch-enabled-tools '(read-file search-codebase surrounding-context))
+       (hutch-add-review-binding))
    #+end_src
 
 ** Nix Home Manager
