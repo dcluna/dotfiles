@@ -2862,6 +2862,12 @@ Returns the script output as a string."
   :config
   ; The grammar is called tlaplus, but the mode is called tla
   (setq treesit-load-name-override-list '((tla "libtree-sitter-tlaplus" "tree_sitter_tlaplus"))))
+(use-package age
+  :ensure t
+  :straight t
+  :demand t
+  :config
+  (age-file-enable))
 (add-to-list 'load-path "/usr/local/Cellar/mdk/1.3.0/share/mdk/")
 
 (autoload 'mixal-mode "mixal-mode" t)

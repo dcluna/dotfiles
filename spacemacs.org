@@ -4668,6 +4668,19 @@ Requires https://github.com/tlaplus-community/tree-sitter-tlaplus
     (setq treesit-load-name-override-list '((tla "libtree-sitter-tlaplus" "tree_sitter_tlaplus"))))
 #+end_src
 
+** Age.el (encryption)
+
+https://github.com/anticomputer/age.el
+
+#+begin_src emacs-lisp
+  (use-package age
+    :ensure t
+    :straight t
+    :demand t
+    :config
+    (age-file-enable))
+#+end_src
+
 ** MDK (Mix development kit)
 
    #+begin_src emacs-lisp
