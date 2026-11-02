@@ -184,6 +184,16 @@ missing, set it from the main `api` checkout:
 jj config set --repo aliases.wsadd '["util", "exec", "--", "/Users/danielluna/ghq/github.com/dcluna/dotfiles/homeroom/jj-workspace-add"]'
 ```
 
+If an existing workspace or git worktree is missing `.dir-locals.el`, `.envrc`, `.mcp.json`
+and the other copied files, rerun the copy from the main `api` checkout. It runs only
+`copy-env-files`; `--all` runs every post-checkout hook, including `setup-vagrant-db`,
+which reloads the schema and wipes that worktree's dev DB:
+
+```sh
+jj wssetup ../api-<name>
+jj config set --repo aliases.wssetup '["util", "exec", "--", "/Users/danielluna/ghq/github.com/dcluna/dotfiles/homeroom/jj-workspace-setup"]'   # if missing
+```
+
 Commit with jj, following "Committing with jj" below.
 
 Then run the VM-side setup against that directory. `setup.sh` sees the directory

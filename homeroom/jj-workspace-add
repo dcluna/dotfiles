@@ -11,12 +11,5 @@ set -euo pipefail
 
 dest=$1
 shift
-main=${JJ_WORKSPACE_ROOT:-$(jj workspace root)}
-
 jj workspace add --colocate "$@" "$dest"
-cd "$dest"
-# The new workspace has no .envrc until copy-env-files writes one, so borrow
-# the main checkout's env (MAIN_GIT_DIR, LEFTHOOK_CONFIG). These are the args
-# git passes on a fresh worktree: null previous HEAD, new HEAD, branch checkout.
-direnv exec "$main" lefthook run post-checkout \
-  0000000000000000000000000000000000000000 "$(git rev-parse HEAD)" 1
+"$(dirname "$0")/jj-workspace-setup" "$dest" --all
