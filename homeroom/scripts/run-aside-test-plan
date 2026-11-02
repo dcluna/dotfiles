@@ -19,6 +19,8 @@
 #   EFFORT=high       aside --effort
 #   ASIDE_SESSIONS=~/.aside/u/0/sessions   where aside repl sessions write their files
 #   LOOM=1            skip screenshots; you start and stop Loom yourself
+#   NARRATE=0         skip the voiceover; otherwise each `NARRATE: <sentence>` line the
+#                     agent prints is spoken and subtitled by aside-narrate
 set -euo pipefail
 
 PLAN=${1:-/Users/danielluna/Projects/cancellation-policies-organizer-test-plan.md}
@@ -57,6 +59,7 @@ RAW="$OUT/transcript.raw.log"
 TRANSCRIPT="$OUT/transcript.log"
 RESULTS="$OUT/results.md"
 CAPTURE_LOG="$OUT/capture.log"
+NARRATION="$OUT/narration.tsv"
 STOP_FILE="$OUT/.stop-capture"
 
 strip_ansi() { perl -pe 'BEGIN { $| = 1 } s/\e\[[0-9;?]*[A-Za-z]//g; s/\r//g'; }
@@ -176,6 +179,11 @@ timestamp_lines() {
   while IFS= read -r line; do
     local elapsed=$(( $(date +%s) - started ))
     printf '[%02d:%02d] %s\n' $(( elapsed / 60 )) $(( elapsed % 60 )) "$line"
+    # Only lines that start with NARRATE: count, so the plan's own instructions
+    # and echoed tool code (`code: "...NARRATE..."`) never get spoken.
+    if [[ $line =~ ^[[:space:]]*NARRATE:[[:space:]]*(.+)$ ]]; then
+      printf '%s\t%s\n' "$(now_ms)" "${BASH_REMATCH[1]}" >> "$NARRATION"
+    fi
   done
 }
 
@@ -202,6 +210,14 @@ if [[ -z "${LOOM:-}" ]]; then
   echo "Stitching the screenshots into a video..."
   if FRAME_COUNT=$(stitch_video); then
     VIDEO_NOTE="$VIDEO ($FRAME_COUNT; screenshots in $OUT/frames)"
+    if [[ ${NARRATE:-1} != 0 && -s "$NARRATION" ]]; then
+      echo "Adding the voiceover and subtitles..."
+      if aside-narrate "$OUT"; then
+        VIDEO_NOTE="$OUT/recording-narrated.mp4 (voiceover and subtitles; cues in $OUT/narration.cues, edit them and rerun aside-narrate $OUT). Silent: $VIDEO_NOTE"
+      else
+        VIDEO_NOTE="$VIDEO_NOTE. Voiceover failed; rerun aside-narrate $OUT"
+      fi
+    fi
   else
     VIDEO_NOTE="not created; see $CAPTURE_LOG"
   fi

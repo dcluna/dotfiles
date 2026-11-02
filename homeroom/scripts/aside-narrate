@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Add a spoken voiceover and burned-in subtitles to a run-aside-test-plan video.
+
+Usage:
+  aside-narrate <run-dir> [cues-file]
+
+Reads <run-dir>/recording.mp4 and writes recording-narrated.mp4 and
+recording-narrated.srt next to it.
+
+Cues are lines of `mm:ss[.s]|text`, in video time. The default cues file is
+<run-dir>/narration.cues. When it does not exist, it is built from the
+`NARRATE:` lines the agent printed during the run (narration.tsv, written by
+run-aside-test-plan), so you can edit it and run this again for a cleaner take.
+
+Environment:
+  VOICE=Samantha  macOS `say` voice
+  RATE=185        words per minute
+"""
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+STYLE = "FontName=Helvetica,FontSize=12,PrimaryColour=&H00FFFFFF,OutlineColour=&H33000000,BorderStyle=3,Outline=6,Shadow=0,MarginV=30"
+GAP = 0.3  # seconds of silence between two clips that would otherwise overlap
+
+
+def video_start_ms(run_dir):
+    """Epoch ms of the first frame: frame names are asidecap-<run>-<ms>.png."""
+    with open(os.path.join(run_dir, "frames.ffconcat")) as f:
+        for line in f:
+            match = re.search(r"asidecap-\d+-(\d+)\.png", line)
+            if match:
+                return int(match.group(1))
+    sys.exit("no frames listed in frames.ffconcat")
+
+
+def cues_from_tsv(run_dir, cues_path):
+    tsv = os.path.join(run_dir, "narration.tsv")
+    if not os.path.exists(tsv):
+        sys.exit(f"no {cues_path} and no {tsv}: the agent printed no NARRATE: lines")
+    start = video_start_ms(run_dir)
+    lines, last = [], None
+    for row in open(tsv):
+        ms, _, text = row.rstrip("\n").partition("\t")
+        text = text.strip().strip("`\"'").strip()
+        if not text or text == last:
+            continue
+        last = text
+        seconds = max((int(ms) - start) / 1000, 0)
+        lines.append(f"{int(seconds // 60):02d}:{seconds % 60:04.1f}|{text}")
+    with open(cues_path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print(f"wrote {len(lines)} cues to {cues_path}")
+
+
+def read_cues(path):
+    cues = []
+    for line in open(path):
+        if not line.strip() or line.startswith("#"):
+            continue
+        stamp, _, text = line.rstrip("\n").partition("|")
+        minutes, _, seconds = stamp.strip().partition(":")
+        cues.append((int(minutes) * 60 + float(seconds), text.strip()))
+    return sorted(cues)
+
+
+def duration(path):
+    out = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path])
+    return float(out)
+
+
+def srt_time(seconds):
+    ms = int(round(seconds * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    run_dir = os.path.abspath(sys.argv[1])
+    cues_path = sys.argv[2] if len(sys.argv) > 2 else os.path.join(run_dir, "narration.cues")
+    video = os.path.join(run_dir, "recording.mp4")
+    if not os.path.exists(cues_path):
+        cues_from_tsv(run_dir, cues_path)
+    cues = read_cues(cues_path)
+    if not cues:
+        sys.exit(f"no cues in {cues_path}")
+    video_length = duration(video)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        starts, lengths, prev_end = [], [], 0.0
+        for index, (at, text) in enumerate(cues):
+            clip = os.path.join(tmp, f"clip{index:03d}.aiff")
+            subprocess.run(["say", "-v", os.environ.get("VOICE", "Samantha"), "-r", os.environ.get("RATE", "185"), "-o", clip, text], check=True)
+            length = duration(clip)
+            # Never talk over the previous clip: push this one later instead.
+            start = max(at, prev_end + GAP, 0.2)
+            starts.append(start)
+            lengths.append(length)
+            prev_end = start + length
+
+        with open(os.path.join(tmp, "subs.srt"), "w") as srt:
+            for index, ((_, text), start, length) in enumerate(zip(cues, starts, lengths)):
+                if index + 1 < len(starts):
+                    end = min(max(start + length + 0.8, start + 6), starts[index + 1] - 0.05)
+                else:
+                    end = min(video_length, start + length + 3)
+                srt.write(f"{index + 1}\n{srt_time(start)} --> {srt_time(max(end, start + 0.5))}\n{text}\n\n")
+
+        args = ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", video]
+        for index in range(len(cues)):
+            args += ["-i", f"clip{index:03d}.aiff"]
+        delays = [f"[{i + 1}:a]aresample=48000,adelay={int(s * 1000)}:all=1[a{i}]" for i, s in enumerate(starts)]
+        mix = "".join(f"[a{i}]" for i in range(len(cues))) + f"amix=inputs={len(cues)}:normalize=0,apad[aout]"
+        subtitles = f"[0:v]subtitles=subs.srt:force_style='{STYLE}'[vout]"
+        out = os.path.join(run_dir, "recording-narrated.mp4")
+        args += ["-filter_complex", ";".join(delays + [mix, subtitles]), "-map", "[vout]", "-map", "[aout]",
+                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-c:a", "aac", "-b:a", "128k", "-shortest", out]
+        result = subprocess.run(args, cwd=tmp)
+        if result.returncode:
+            sys.exit(f"ffmpeg failed: {shlex.join(args)[:300]}...")
+        os.replace(os.path.join(tmp, "subs.srt"), os.path.join(run_dir, "recording-narrated.srt"))
+
+    shifted = max(start - at for (at, _), start in zip(cues, starts))
+    print(f"{out} ({len(cues)} cues; the latest cue moved {shifted:.1f}s later to avoid overlap)")
+
+
+if __name__ == "__main__":
+    main()
