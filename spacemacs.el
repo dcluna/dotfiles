@@ -621,7 +621,7 @@ user code."
   (setq configuration-layer-elpa-archives
         '(("melpa-stable" . "stable.melpa.org/packages/")
           ("melpa" . "melpa.org/packages/")
-          ("org" . "orgmode.org/elpa/")
+          ;; ("org" . "orgmode.org/elpa/")
           ("nongnu" . "elpa.nongnu.org/nongnu/")
           ("gnu" . "elpa.gnu.org/packages/")
           ("jcs-elpa" . "https://jcs-emacs.github.io/jcs-elpa/packages/")))
