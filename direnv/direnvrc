@@ -6,9 +6,10 @@
 # ~/.config/age/key.age (a passphrase-protected identity). Passphrase prompts
 # use $PINENTRY_PROGRAM, defaulting to pinentry-mac. The plaintext is parsed
 # as dotenv (not eval'd as shell), so the encrypted file can't run commands.
-# Create one with:
+# Create one encrypted to the identity, or with its own passphrase (-p):
 #
 #   rage -e -i ~/.config/age/key.age -o .envrc.age plain.env && rm plain.env
+#   rage -e -p -a -o .envrc.age plain.env && rm plain.env
 use_age() {
   local path=${1:-.envrc.age}
   local identity=${2:-${AGE_IDENTITY:-$HOME/.config/age/key.age}}
@@ -17,8 +18,16 @@ use_age() {
   watch_file "$path"
   [ -f "$path" ] || return 0
 
-  # direnv has no tty, so a passphrase-protected identity needs a GUI prompt.
-  plaintext=$(PINENTRY_PROGRAM=${PINENTRY_PROGRAM:-pinentry-mac} rage -d -i "$identity" "$path") || {
+  # rage refuses -i for passphrase-encrypted (scrypt) files. The header is the
+  # first text lines, base64-wrapped when the file is armored.
+  local identity_args=(-i "$identity")
+  if { head -n 2 "$path"; LC_ALL=C sed -n '/^-----BEGIN AGE/{n;p;q;}' "$path" | base64 -d 2>/dev/null; } |
+    grep -aq '^-> scrypt '; then
+    identity_args=()
+  fi
+
+  # direnv has no tty, so passphrase prompts need a GUI pinentry.
+  plaintext=$(PINENTRY_PROGRAM=${PINENTRY_PROGRAM:-pinentry-mac} rage -d "${identity_args[@]}" "$path") || {
     log_error "use_age: failed to decrypt $path"
     return 1
   }
