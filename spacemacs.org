@@ -4678,6 +4678,8 @@ https://github.com/anticomputer/age.el
     :straight t
     :demand t
     :config
+    ;; age.el runs rage without a terminal, so pinentry-curses can't prompt.
+    (setenv "PINENTRY_PROGRAM" "pinentry-mac")
     (age-file-enable))
 #+end_src
 

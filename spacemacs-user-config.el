@@ -2867,6 +2867,8 @@ Returns the script output as a string."
   :straight t
   :demand t
   :config
+  ;; age.el runs rage without a terminal, so pinentry-curses can't prompt.
+  (setenv "PINENTRY_PROGRAM" "pinentry-mac")
   (age-file-enable))
 (add-to-list 'load-path "/usr/local/Cellar/mdk/1.3.0/share/mdk/")
 
