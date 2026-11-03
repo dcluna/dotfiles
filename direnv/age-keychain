@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Keep age identities in the macOS login Keychain, one item per name.
+#
+#   age-keychain add NAME [IDENTITY_FILE]     store a key; generates one if no file
+#   age-keychain modify NAME [IDENTITY_FILE]  replace NAME's key
+#   age-keychain delete NAME
+#   age-keychain list                         names and recipients, no secrets
+#
+# IDENTITY_FILE may be plaintext or passphrase-encrypted (rage -p). Items trust
+# no application, so every read of the secret (use_age_keychain in direnvrc)
+# shows a Keychain dialog. Click "Allow", not "Always Allow": that would let
+# any process running as you read the key without asking.
+#
+# AGE_KEYCHAIN names a keychain file other than the default one.
+set -euo pipefail
+
+service=age-identity
+keychain=(${AGE_KEYCHAIN:+"$AGE_KEYCHAIN"})
+
+die() { echo "age-keychain: $*" >&2; exit 1; }
+
+check_name() {
+  [[ ${1:-} =~ ^[A-Za-z0-9._-]+$ ]] || die "NAME must match [A-Za-z0-9._-]+"
+}
+
+read_secret() {
+  if [ -z "${1:-}" ]; then
+    rage-keygen 2>/dev/null
+  elif grep -q '^AGE-SECRET-KEY-' "$1"; then
+    cat "$1"
+  else
+    rage -d "$1"
+  fi | grep -m1 '^AGE-SECRET-KEY-' || die "no age identity found"
+}
+
+# The secret goes through security's stdin, not argv, so ps never shows it.
+store() {
+  local name=$1 flags=$2 secret recipient
+  secret=$(read_secret "${3:-}")
+  recipient=$(rage-keygen -y <(printf '%s\n' "$secret"))
+  printf 'add-generic-password %s -s %s -a %s -j %s -l "age: %s" -T "" -w %s %s\n' \
+    "$flags" "$service" "$name" "$recipient" "$name" "$secret" "${keychain[*]:-}" |
+    security -i >/dev/null
+  security find-generic-password -s "$service" -a "$name" "${keychain[@]}" >/dev/null 2>&1 ||
+    die "failed to store $name"
+  echo "$recipient"
+}
+
+exists() {
+  security find-generic-password -s "$service" -a "$1" "${keychain[@]}" >/dev/null 2>&1
+}
+
+case ${1:-} in
+  add)
+    check_name "${2:-}"
+    ! exists "$2" || die "$2 already exists; use modify"
+    store "$2" "" "${3:-}" ;;
+  modify)
+    check_name "${2:-}"
+    exists "$2" || die "$2 not found"
+    store "$2" -U "${3:-}" ;;
+  delete)
+    check_name "${2:-}"
+    security delete-generic-password -s "$service" -a "$2" "${keychain[@]}" >/dev/null ;;
+  list)
+    security dump-keychain "${keychain[@]}" | awk -v svc="$service" '
+      function flush() { if (s == svc) print a "\t" c; s = a = c = "" }
+      /^keychain:/ { flush() }
+      { v = $0; sub(/^[^=]*="/, "", v); sub(/"$/, "", v) }
+      /"svce"<blob>=/ { s = v }
+      /"acct"<blob>=/ { a = v }
+      /"icmt"<blob>=/ { c = v }
+      END { flush() }' ;;
+  *)
+    sed -n '2,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 1 ;;
+esac

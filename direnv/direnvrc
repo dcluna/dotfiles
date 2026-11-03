@@ -38,3 +38,22 @@ use_age() {
   names=$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=.*/\2/p' <<<"$plaintext" | tr '\n' ' ')
   export AGE_ENV_VARS="${AGE_ENV_VARS:+$AGE_ENV_VARS }${names% }"
 }
+
+# use_age with the identity stored in the Keychain by age-keychain.
+#
+#   use_age_keychain [file] [name]
+#
+# name defaults to "default". age headers don't say which recipients a file
+# is for, so .envrc has to name the key. Reading it shows a Keychain dialog.
+use_age_keychain() {
+  local path=${1:-.envrc.age} name=${2:-default}
+
+  # Skip the Keychain dialog when there's nothing to decrypt.
+  [ -f "$path" ] || { watch_file "$path"; return 0; }
+  security find-generic-password -s age-identity -a "$name" ${AGE_KEYCHAIN:+"$AGE_KEYCHAIN"} >/dev/null 2>&1 || {
+    log_error "use_age_keychain: no Keychain key named $name (see age-keychain list)"
+    return 1
+  }
+
+  use_age "$path" <(security find-generic-password -s age-identity -a "$name" -w ${AGE_KEYCHAIN:+"$AGE_KEYCHAIN"})
+}

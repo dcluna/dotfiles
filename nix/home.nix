@@ -232,6 +232,7 @@ in
     ".bashrc.d/mise.sh".source = ../mise.bash;
     ".bashrc.d/direnv.sh".source = ../direnv.bash;
     ".config/direnv/direnvrc".source = mkSymlink "direnv/direnvrc";
+    ".bin/age-keychain".source = mkSymlink "direnv/age-keychain";
     ".bashrc.d/atuin.sh".source = ../atuin.bash;
     ".bashrc.d/emacs.sh".source = ../emacs.bash;
     ".opencode.json".source = ../opencode/opencode.json;
