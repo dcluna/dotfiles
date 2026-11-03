@@ -15,7 +15,7 @@
 set -euo pipefail
 
 service=age-identity
-keychain=(${AGE_KEYCHAIN:+"$AGE_KEYCHAIN"})
+export PINENTRY_PROGRAM=${PINENTRY_PROGRAM:-pinentry-mac}
 
 die() { echo "age-keychain: $*" >&2; exit 1; }
 
@@ -39,15 +39,15 @@ store() {
   secret=$(read_secret "${3:-}")
   recipient=$(rage-keygen -y <(printf '%s\n' "$secret"))
   printf 'add-generic-password %s -s %s -a %s -j %s -l "age: %s" -T "" -w %s %s\n' \
-    "$flags" "$service" "$name" "$recipient" "$name" "$secret" "${keychain[*]:-}" |
+    "$flags" "$service" "$name" "$recipient" "$name" "$secret" "${AGE_KEYCHAIN:-}" |
     security -i >/dev/null
-  security find-generic-password -s "$service" -a "$name" "${keychain[@]}" >/dev/null 2>&1 ||
+  security find-generic-password -s "$service" -a "$name" ${AGE_KEYCHAIN:+"$AGE_KEYCHAIN"} >/dev/null 2>&1 ||
     die "failed to store $name"
   echo "$recipient"
 }
 
 exists() {
-  security find-generic-password -s "$service" -a "$1" "${keychain[@]}" >/dev/null 2>&1
+  security find-generic-password -s "$service" -a "$1" ${AGE_KEYCHAIN:+"$AGE_KEYCHAIN"} >/dev/null 2>&1
 }
 
 case ${1:-} in
@@ -61,9 +61,9 @@ case ${1:-} in
     store "$2" -U "${3:-}" ;;
   delete)
     check_name "${2:-}"
-    security delete-generic-password -s "$service" -a "$2" "${keychain[@]}" >/dev/null ;;
+    security delete-generic-password -s "$service" -a "$2" ${AGE_KEYCHAIN:+"$AGE_KEYCHAIN"} >/dev/null ;;
   list)
-    security dump-keychain "${keychain[@]}" | awk -v svc="$service" '
+    security dump-keychain ${AGE_KEYCHAIN:+"$AGE_KEYCHAIN"} | awk -v svc="$service" '
       function flush() { if (s == svc) print a "\t" c; s = a = c = "" }
       /^keychain:/ { flush() }
       { v = $0; sub(/^[^=]*="/, "", v); sub(/"$/, "", v) }
