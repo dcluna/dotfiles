@@ -251,6 +251,25 @@ dotfiles. If the alias is missing, set it from the main `api` checkout:
 jj config set --repo aliases.precommit '["util", "exec", "--", "/Users/danielluna/ghq/github.com/dcluna/dotfiles/homeroom/jj-precommit"]'
 ```
 
+## TLA+ models
+
+Whenever you model a flow in TLA+ (the `tlaplus-*` skills, a code review, or a
+concurrency question), follow
+`/Users/danielluna/ghq/github.com/dcluna/dotfiles/homeroom/skills/personal-code-review/TLA.md`:
+
+- Models live in `/Users/danielluna/Projects/tla-models/<Flow>/`, one folder per
+  domain flow (`<Flow>/<Flow>.tla`, `MC.cfg`, `scenarios/*.cfg`, `README.md`). Extend
+  the existing model when the work touches the same flow. Never put models in an api
+  checkout or worktree, including `docs/`.
+- Model in PlusCal, one `process` per actor, with fix toggles as boolean `CONSTANT`s.
+- Make sure `MC.cfg` reproduces the bug before trusting a passing scenario.
+- Run with `~/.claude/skills/personal-code-review/scripts/run-tlc /Users/danielluna/Projects/tla-models/<Flow>`
+  and copy its table into the README.
+- Commit every model change locally in `/Users/danielluna/Projects/tla-models` (no push).
+
+Only the "In the review" section of TLA.md is specific to code reviews; the rest applies
+to any modeling work.
+
 ## Local gem versions
 
 I use ghq (https://github.com/x-motemen/ghq) to store local copies of some gems I use and like to reference.
