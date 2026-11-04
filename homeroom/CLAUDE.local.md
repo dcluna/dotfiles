@@ -54,8 +54,30 @@ for instructions before falling back to FactoryBot. Do not invent workarounds.
 
 ### Reference commit
 
-See `8635867904` ("Refactor student_log_entry_spec to use GQL helpers") for a
-concrete before/after example of converting FactoryBot setup to GraphQL helpers.
+See [8635867904](https://github.com/homeroom/api/commit/86358679044348bee6736af21ff6cb40b029fc85)
+("Refactor student_log_entry_spec to use GQL helpers") for a concrete before/after
+example of converting FactoryBot setup to GraphQL helpers.
+
+## Linking to code
+
+Whenever you write about code for someone else to read (PR comments, review replies,
+PR descriptions, Slack messages, docs), link every piece of code you mention:
+commits, files, line ranges, specs and examples.
+
+- Link the commit itself, not just the PR. "Lives in #5202" is not enough; write
+  "lives in #5202, in [abc1234567](https://github.com/homeroom/api/commit/<full-sha>)".
+- Code on `develop` or `master` may be linked by branch. Anything else must be
+  pinned to a commit hash, since branches get rebased, force-pushed and deleted:
+  `https://github.com/homeroom/api/blob/<full-sha>/spec/foo_spec.rb#L158-L170`,
+  not `.../blob/my-branch/spec/foo_spec.rb#L158`.
+- Use the full SHA in the URL and a 10-character short SHA as the link text.
+- Push the commit before linking it, and check that the link resolves
+  (`gh api repos/homeroom/api/commits/<sha>`).
+
+Good: https://github.com/homeroom/api/pull/5165#discussion_r4461949164 (each change
+links its commit). Bad: https://github.com/homeroom/api/pull/5165#discussion_r4462553719
+(it points to #5202 and names a spec file and example, but links neither the commit
+nor the file).
 
 ## Test setup: Sidekiq job calls
 
