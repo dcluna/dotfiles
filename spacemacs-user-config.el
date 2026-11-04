@@ -639,6 +639,45 @@ Offers completion for existing tmux sessions."
            branch-name
            (magit-read-branch-or-commit "Branching from: " "origin/master"))))
 
+      (defun dcl/magit-jj-workspace-bookmarks ()
+        "Alist of (ROOT . BOOKMARKS) for each jj workspace of this repo.
+BOOKMARKS are the local bookmarks on the workspace's @, else on @-
+\(the usual spot when @ is an empty change on top of a bookmark)."
+        (when-let ((root (locate-dominating-file default-directory ".jj"))
+                   ((executable-find "jj")))
+          (let ((default-directory root))
+            (mapcan (lambda (line)
+                      (pcase (split-string line "\t")
+                        (`(,dir ,(and bookmarks (pred (not string-empty-p))))
+                         (list (cons (file-truename (file-name-as-directory dir))
+                                     bookmarks)))))
+                    (process-lines-ignore-status
+                     "jj" "workspace" "list" "--ignore-working-copy" "-T"
+                     (concat "root ++ \"\\t\" ++ coalesce("
+                             "target.local_bookmarks().join(\" \"),"
+                             " target.parents().map(|c| c.local_bookmarks().join(\" \")).join(\" \"))"
+                             " ++ \"\\n\""))))))
+
+      (defun dcl/magit-insert-worktrees--jj-bookmarks (fn)
+        "Call FN, labelling branchless worktrees with their jj bookmarks."
+        (let* ((bookmarks (dcl/magit-jj-workspace-bookmarks))
+               (list-worktrees (symbol-function 'magit-list-worktrees)))
+          (if (null bookmarks)
+              (funcall fn)
+            (cl-letf (((symbol-function 'magit-list-worktrees)
+                       (lambda ()
+                         (mapcar (pcase-lambda (`(,dir ,commit ,branch . ,rest))
+                                   `(,dir ,commit
+                                          ,(or branch
+                                               (cdr (assoc (file-truename (file-name-as-directory dir))
+                                                           bookmarks)))
+                                          ,@rest))
+                                 (funcall list-worktrees)))))
+              (funcall fn)))))
+
+      (advice-add 'magit-insert-worktrees :around #'dcl/magit-insert-worktrees--jj-bookmarks)
+
+
       (defun dcl/worktree-entries ()
         "Return a list of plists describing each git worktree.
       Each plist has :branch and :directory keys."
