@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Create (or migrate) the worktree's dev DB inside the vagrant container.
+# Usage: hr_wt_db [<worktree-dir>]   (default: current directory)
+# db:prepare loads the schema only when the DB is missing, so an existing
+# dev DB is migrated, never wiped. BUNDLE_GEMFILE + DISABLE_SPRING keep rails
+# off the main tree's spring server (no direnv in a non-interactive ssh).
+set -euo pipefail
+source "$(dirname "$0")/hr-wt-common.sh"
+
+cd "$VAGRANT_DIR"
+vagrant ssh -- "cd /vagrant/${WORKTREE_NAME} && BUNDLE_GEMFILE=/vagrant/${WORKTREE_NAME}/Gemfile DISABLE_SPRING=1 bash -lc 'bin/rails db:prepare'"

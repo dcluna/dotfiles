@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Run every worktree setup step, as lefthook's post-checkout does on `git worktree add`.
+# Usage: hr_wt_setup [<worktree-dir>]   (default: current directory)
+set -euo pipefail
+here=$(dirname "$0")
+dir=$(cd "${1:-.}" && pwd)
+
+"$here/hr_wt_env_files" "$dir"
+"$here/hr_wt_graphify" "$dir"
+"$here/hr_wt_db" "$dir"

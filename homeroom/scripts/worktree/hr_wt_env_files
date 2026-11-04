@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Copy env, MCP and editor files from the main api checkout into a worktree.
+# Usage: hr_wt_env_files [<worktree-dir>]   (default: current directory)
+# Safe to re-run.
+set -euo pipefail
+source "$(dirname "$0")/hr-wt-common.sh"
+
+touch .projectile
+
+cp "$MAIN_GIT_DIR"/.mcp* . 2>/dev/null || true
+# jscpd MCP server scanning this worktree (https://jscpd.dev/guides/agents).
+[ -s .mcp.json ] || echo '{"mcpServers":{}}' > .mcp.json
+jq --arg root "$PWD" '.mcpServers.jscpd = {command: "jscpd", args: ["--mcp", $root]}' \
+  .mcp.json > .mcp.json.tmp && mv .mcp.json.tmp .mcp.json
+
+# Keep the lines worktrees/setup.sh wrote (BUNDLE_GEMFILE, DISABLE_SPRING).
+previous_envrc=$(cat .envrc 2>/dev/null || true)
+cp "$MAIN_GIT_DIR"/.env* .
+sed -i '' "s|export API_DIR=\"/vagrant/api\"|export API_DIR=\"/vagrant/${WORKTREE_NAME}\"|" .envrc
+if [[ -n $previous_envrc ]]; then
+  grep -vxFf .envrc <<<"$previous_envrc" >> .envrc || true
+fi
+
+cp "$MAIN_GIT_DIR/config/application.yml" config/application.yml
+
+mkdir -p .claude
+ln -sfn "$MAIN_GIT_DIR/.dir-locals.el" .dir-locals.el
+ln -sfn "$MAIN_GIT_DIR/../api_justfile/Justfile" Justfile
+ln -sfn "$MAIN_GIT_DIR/.claude/settings.local.json" .claude/settings.local.json
+ln -sfn "$MAIN_GIT_DIR/CLAUDE.local.md" CLAUDE.local.md
+ln -sfn "$MAIN_GIT_DIR/.pryrc" .pryrc
+ln -sfn "$MAIN_GIT_DIR/.jscpd.json" .jscpd.json
+ln -sfn "$MAIN_GIT_DIR/.hr.envrc" .hr.envrc
+
+direnv allow
+if [[ -n $VAGRANT_DIR ]]; then
+  (cd "$VAGRANT_DIR" && direnv allow)
+fi

@@ -303,67 +303,33 @@ post-checkout:
         fi
 
     copy-env-files:
-      # Run only if the checkout is a worktree update
+      # Worktree checkouts only ({1}=null ref, {3}=branch checkout). Rerun by hand: hr_wt_env_files
       tags:
         - worktree
       run: |
-        # Detect if this is a worktree checkout
         if [ "{1}" -eq 0 ] && [ "{3}" -eq 1 ]; then
-          # Copy all .env files from parent directory
-          touch .projectile
-          cp $MAIN_GIT_DIR/.mcp* .
-          # jscpd MCP server scanning this worktree (https://jscpd.dev/guides/agents).
-          # Done here, after the .mcp* copy: post-checkout runs commands in parallel.
-          [ -s .mcp.json ] || echo '{"mcpServers":{}}' > .mcp.json
-          jq --arg root "$PWD" '.mcpServers.jscpd = {command: "jscpd", args: ["--mcp", $root]}' \
-            .mcp.json > .mcp.json.tmp && mv .mcp.json.tmp .mcp.json
-          cp $MAIN_GIT_DIR/.env* .
-          direnv allow
-          cp $MAIN_GIT_DIR/config/application.yml ./config/application.yml
-          ln -s $MAIN_GIT_DIR/.dir-locals.el .dir-locals.el
-          direnv allow
-          # Also allow direnv in the corresponding vagrant folder
-          VAGRANT_DIR=$(cd "$MAIN_GIT_DIR" && while [ "$PWD" != "/" ]; do
-            if [ -f Vagrantfile ]; then echo "$PWD"; break; fi
-            cd ..
-          done)
-          if [ -n "$VAGRANT_DIR" ]; then
-            (cd "$VAGRANT_DIR" && direnv allow)
-          fi
-          # Rewrite API_DIR in .envrc to match this worktree's dirname
-          WORKTREE_BASENAME=$(basename "$PWD")
-          sed -i '' "s|export API_DIR=\"/vagrant/api\"|export API_DIR=\"/vagrant/${WORKTREE_BASENAME}\"|" .envrc
-          direnv allow # editing .envrc revokes the approval above
-          ln -s $MAIN_GIT_DIR/../api_justfile/Justfile Justfile
-          # copy project-local Claude files - mostly for graphify
-          ln -s $MAIN_GIT_DIR/.claude/settings.local.json .claude/settings.local.json
-          ln -s $MAIN_GIT_DIR/CLAUDE.local.md CLAUDE.local.md
-          ln -s $MAIN_GIT_DIR/.jscpd.json .jscpd.json
+          "$DOTFILES_DIR/homeroom/scripts/worktree/hr_wt_env_files"
         fi
 
     setup-vagrant-db:
+      # Rerun by hand: hr_wt_db
       tags:
         - worktree
         - database
       run: |
-        # Detect if this is a worktree checkout
         if [ "{1}" -eq 0 ] && [ "{3}" -eq 1 ]; then
-          WORKTREE_BASENAME=$(basename "$PWD")
-          (vagrant ssh -- "cd /vagrant/${WORKTREE_BASENAME} && rails db:create db:schema:load") &
+          ("$DOTFILES_DIR/homeroom/scripts/worktree/hr_wt_db") &
         fi
 
     setup-graphify:
+      # Rerun by hand: hr_wt_graphify
       tags:
         - worktree
         - graphify
         - llm
       run: |
         if [ "{1}" -eq 0 ] && [ "{3}" -eq 1 ]; then
-          mkdir -p ./graphify-out
-          [ -d ./graphify-out/cache ] || cp -r "$MAIN_GIT_DIR/graphify-out/cache" ./graphify-out/cache
-          cp "$MAIN_GIT_DIR/graphify-out/graph.json" ./graphify-out/ 2>/dev/null || true
-          printf '%s\n' "$PWD" > ./graphify-out/.graphify_root
-          (graphify update app >/dev/null 2>&1) &
+          "$DOTFILES_DIR/homeroom/scripts/worktree/hr_wt_graphify"
         fi
 
     rebuild-jscpd-baseline:
