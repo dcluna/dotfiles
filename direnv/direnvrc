@@ -33,9 +33,11 @@ use_age() {
   }
   eval "$("$direnv" dotenv bash /dev/stdin <<<"$plaintext")"
 
-  # Names only, never values: lets tools forward these with ssh SendEnv.
+  # Names only, never values: lets tools forward these with ssh SendEnv. Ask
+  # direnv's parser for them, so KEY: value lines count too. Its JSON puts each
+  # key on its own line, with newlines in values escaped.
   local names
-  names=$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=.*/\2/p' <<<"$plaintext" | tr '\n' ' ')
+  names=$("$direnv" dotenv json /dev/stdin <<<"$plaintext" | sed -nE 's/^  "([^"]+)": .*/\1/p' | tr '\n' ' ')
   export AGE_ENV_VARS="${AGE_ENV_VARS:+$AGE_ENV_VARS }${names% }"
 }
 
