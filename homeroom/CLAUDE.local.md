@@ -71,8 +71,43 @@ commits, files, line ranges, specs and examples.
   `https://github.com/homeroom/api/blob/<full-sha>/spec/foo_spec.rb#L158-L170`,
   not `.../blob/my-branch/spec/foo_spec.rb#L158`.
 - Use the full SHA in the URL and a 10-character short SHA as the link text.
-- Push the commit before linking it, and check that the link resolves
-  (`gh api repos/homeroom/api/commits/<sha>`).
+- Push the commit before linking it, and check that it is reachable from the
+  branch the comment is about (see below).
+
+### Checking that linked commits are still reachable
+
+A rebase or amend that is force-pushed after a comment was posted orphans the
+commits that comment links. GitHub keeps serving orphaned commits for a while, so
+a link that opens is not proof: check that the commit is an ancestor of the branch
+tip on GitHub.
+
+Run this check at the end of any long chain of work: a series of background
+agents, a rebase, a force-push, or several rounds of review fixes. Run it
+before you report the work as done, after the last push:
+
+```sh
+pr=5165
+branch=$(gh pr view $pr -R homeroom/api --json headRefName -q .headRefName)
+{ gh api --paginate repos/homeroom/api/pulls/$pr/comments --jq '.[].body'
+  gh api --paginate repos/homeroom/api/issues/$pr/comments --jq '.[].body'
+  gh pr view $pr -R homeroom/api --json body -q .body
+} | rg -o 'homeroom/api/(commit|blob)/[0-9a-f]{7,40}' | sed 's#.*/##' | sort -u |
+  while read -r sha; do
+    state=$(gh api "repos/homeroom/api/compare/$sha...$branch" --jq .status 2>/dev/null) || state=missing
+    echo "$sha $state"
+  done | rg -v ' (ahead|identical)$'
+```
+
+Each line it prints is a broken link: `diverged` means the commit is no longer on
+the branch, and `missing` means GitHub doesn't have it at all. A link to another
+PR's commit (e.g. #5202) shows as `diverged` here. Check that one against its own
+PR's branch.
+
+For every broken link, find the commit that replaced it on the branch (match by
+subject with `git log origin/$branch --format='%H %s'`). If the replacement isn't
+pushed yet, push it first. Then edit the comment so the link points to the new
+commit; don't post a new comment. If there is no replacement (the change was
+dropped or squashed away), say so in the comment instead of leaving the dead link.
 
 Good: https://github.com/homeroom/api/pull/5165#discussion_r4461949164 (each change
 links its commit). Bad: https://github.com/homeroom/api/pull/5165#discussion_r4462553719
