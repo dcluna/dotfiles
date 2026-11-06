@@ -28,10 +28,10 @@ GAP = 0.3  # seconds of silence between two clips that would otherwise overlap
 
 
 def video_start_ms(run_dir):
-    """Epoch ms of the first frame: frame names are asidecap-<run>-<ms>.png."""
+    """Epoch ms of the first frame: frame names are asidecap-<run>-<ms>.jpg (.png in older runs)."""
     with open(os.path.join(run_dir, "frames.ffconcat")) as f:
         for line in f:
-            match = re.search(r"asidecap-\d+-(\d+)\.png", line)
+            match = re.search(r"asidecap-\d+-(\d+)\.(?:png|jpg)", line)
             if match:
                 return int(match.group(1))
     sys.exit("no frames listed in frames.ffconcat")

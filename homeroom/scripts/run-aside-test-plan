@@ -78,7 +78,9 @@ let testTab = null;
 while (Date.now() < end) {
   try {
     testTab = testTab || await attachBrowserTab('${tab}');
-    await testTab.screenshot({ path: 'asidecap-${RUN_ID}-' + Date.now() + '.png' });
+    const taken = Date.now();
+    const frame = await testTab.screenshot({ type: 'jpeg', quality: 70 });
+    console.log('ASIDECAP ' + taken + ' ' + Buffer.from(frame).toString('base64'));
     saved++;
   } catch (error) {
     console.log('capture skipped: ' + String(error).slice(0, 120));
@@ -86,7 +88,7 @@ while (Date.now() < end) {
   }
   await sleep(${INTERVAL_MS});
 }
-console.log('saved ' + saved + ' frames of tab ${tab} in ' + pwd);
+console.log('saved ' + saved + ' frames of tab ${tab}');
 JS
 }
 
@@ -109,6 +111,22 @@ sys.exit(proc.wait())
 PY
 }
 
+# aside deletes a repl session's directory when the call ends, so the chunk
+# prints each frame as an ASIDECAP line and this writes it under $OUT/frames.
+save_frames() {
+  python3 -c '
+import base64, sys
+frames_dir, run_id = sys.argv[1], sys.argv[2]
+for line in sys.stdin:
+    if line.startswith("ASIDECAP "):
+        _, taken, data = line.split(" ", 2)
+        with open(f"{frames_dir}/asidecap-{run_id}-{taken}.jpg", "wb") as frame:
+            frame.write(base64.b64decode(data))
+    else:
+        sys.stdout.write(line)
+' "$OUT/frames" "$RUN_ID"
+}
+
 capture_loop() {
   local tab
   while [[ ! -e "$STOP_FILE" ]]; do
@@ -117,7 +135,7 @@ capture_loop() {
       sleep 1
       continue
     fi
-    aside repl "$(capture_chunk_code "$tab")" >> "$CAPTURE_LOG" 2>&1 || sleep 1
+    { aside repl "$(capture_chunk_code "$tab")" 2>&1 || sleep 1; } | save_frames >> "$CAPTURE_LOG"
   done
 }
 
@@ -155,7 +173,7 @@ import os, re, sys
 frames_dir, list_path, started, ended, interval = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
 frames = []
 for name in os.listdir(frames_dir):
-    match = re.search(r'-(\d+)\.png$', name)
+    match = re.search(r'-(\d+)\.(?:png|jpg)$', name)
     if match and started <= int(match.group(1)) <= ended:
         frames.append((int(match.group(1)), os.path.join(frames_dir, name)))
 frames.sort()
