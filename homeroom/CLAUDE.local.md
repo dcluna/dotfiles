@@ -219,16 +219,36 @@ end
 
 Avoid creating modules for code reuse, since they are a different form of inheritance and can pollute the namespace of an object. Using existing modules is OK, as long as the composition approach is worse (when in doubt, ask the user).
 
+## Branches and features (jj megamerge)
+
+Do new work in the main `api` checkout (`/Users/danielluna/Projects/vagrant-devenv/api`),
+not in a worktree per branch. Follow the `jj-megamerge` skill
+(`~/.claude/skills/jj-megamerge/SKILL.md`):
+
+- When you begin new work, create `<feature>-start` on `develop@origin` and an empty
+  `<feature>-megamerge` on top of it.
+- Every branch for that feature descends from `<feature>-start` and ends in
+  `<feature>-megamerge`, so `jj log -r '<feature>-start::<feature>-megamerge'`, or my
+  majutsu log buffer, shows all of it before it reaches develop.
+- Push only the branch bookmarks. Never push `<feature>-start`, `<feature>-megamerge`
+  or the megamerge commit.
+
+When I ask you to continue a feature, find its pair with `jj bookmark list '*-megamerge'`
+instead of starting a new one.
+
 ## Creating worktrees
 
-When I ask for a worktree, use a colocated jj workspace if one is available. Follow the
-`jj-workspaces` skill (`~/.claude/skills/jj-workspaces/SKILL.md`) for the availability
-check and the jj workflow. Here, on the host:
+Create a separate folder only when the work needs one: another agent is editing the main
+checkout at the same time, or the branch needs its own server or database. Use a
+colocated jj workspace whose `@` is a change inside the feature, as in "When a separate
+folder is necessary" in the `jj-megamerge` skill. Here, on the host:
 
 ```sh
 cd /Users/danielluna/Projects/vagrant-devenv/api
 jj git fetch
-jj wsadd ../api-<name> --name api-<name> -r develop@origin
+jj new --no-edit -A <feature>-start -B <feature>-megamerge -m "<message>"
+jj wsadd ../api-<name> --name api-<name> -r <feature>-start
+jj -R ../api-<name> edit <change-id>
 jj -R ../api-<name> bookmark create <branch> -r @
 ```
 
@@ -291,8 +311,8 @@ git -C /Users/danielluna/Projects/vagrant-devenv/api worktree list   # must show
 
 ## Committing with jj
 
-jj never runs git hooks. Before every `jj commit` (or `jj describe` that finishes a
-change), run the pre-commit hooks from `lefthook.yml` and `homeroom/lefthook-local.yml`
+jj never runs git hooks. Before you finish a change (with `jj new`, `jj edit`, or by
+reporting it done), run the pre-commit hooks from `lefthook.yml` and `homeroom/lefthook-local.yml`
 on the change's files:
 
 ```sh
@@ -300,7 +320,7 @@ jj precommit                      # all pre-commit hooks
 jj precommit --command rubocop    # extra args go to `lefthook run`
 ```
 
-Commit only when it exits 0. If a hook fails, fix the cause and run it again; don't
+Move on only when it exits 0. If a hook fails, fix the cause and run it again; don't
 skip hooks unless I say so. `jj precommit` runs `homeroom/jj-precommit` from the
 dotfiles. If the alias is missing, set it from the main `api` checkout:
 
