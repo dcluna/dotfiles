@@ -1,37 +1,399 @@
-;;; homeroom-stack.el --- SPIKE: start vagrant-devenv stacks from Emacs -*- lexical-binding: t; -*-
+;;; homeroom-stack.el --- Run vagrant-devenv worktree stacks from Emacs -*- lexical-binding: t; -*-
 
-;; Throwaway spike comparing where start.sh output lives.  Each
-;; spike/stack-<runner> branch defines `homeroom-stack--run'.
+;; SPIKE.  List, start and stop the stacks in vagrant-devenv/worktrees.
+;; Entry points: `homeroom-stack-list' and `homeroom-stack-dispatch'.
 
 ;;; Code:
 
-(defvar homeroom-stack-root "~/Projects/vagrant-devenv/"
-  "Host checkout of vagrant-devenv, bind-mounted at /vagrant.")
+(require 'transient)
+(require 'tabulated-list)
+(require 'seq)
 
-(defvar homeroom-stack-container "homeroom-docker")
+(declare-function vterm-other-window "vterm")
+(declare-function ghostel-exec "ghostel")
+(declare-function evil-set-initial-state "evil-core")
+(defvar vterm-shell)
+(defvar vterm-kill-buffer-on-exit)
+
+(defgroup homeroom-stack nil
+  "Run vagrant-devenv worktree stacks."
+  :group 'tools)
+
+(defcustom homeroom-stack-root "~/Projects/vagrant-devenv/"
+  "Host checkout of vagrant-devenv, bind-mounted at /vagrant."
+  :type 'directory)
+
+(defcustom homeroom-stack-container "homeroom-docker"
+  "Container `homeroom-stack-docker-command' execs into."
+  :type 'string)
+
+(defcustom homeroom-stack-command-function #'homeroom-stack-docker-command
+  "Function of (TTY SHELL-COMMAND) returning argv that runs it in the VM.
+TTY non-nil means allocate a pseudo-terminal.  Called with
+`default-directory' bound to `homeroom-stack-root'."
+  :type '(choice (function-item homeroom-stack-docker-command)
+                 (function-item homeroom-stack-vagrant-command)
+                 function))
+
+(defcustom homeroom-stack-runner 'comint
+  "Where start.sh output goes.
+`compile' uses compilation-mode, and vterm when --debug is on."
+  :type '(choice (const comint) (const vterm) (const compile) (const ghostel)))
+
+(defcustom homeroom-stack-args-file (locate-user-emacs-file "homeroom-stack-args.eld")
+  "File remembering the last start options of each stack."
+  :type 'file)
+
+(defconst homeroom-stack--list-buffer "*homeroom-stacks*")
+
+;;; Running things in the VM
+
+(defun homeroom-stack-docker-command (tty cmd)
+  "Argv running CMD in `homeroom-stack-container', with a pty if TTY."
+  `("docker" "exec" ,(if tty "-it" "-i") "-u" "vagrant" "-e" "SHELL=/bin/bash"
+    ,homeroom-stack-container "bash" "-lc" ,cmd))
+
+(defun homeroom-stack-vagrant-command (tty cmd)
+  "Argv running CMD through `vagrant ssh', with a pty if TTY."
+  `("vagrant" "ssh" "--" ,@(and tty '("-t")) ,cmd))
+
+(defun homeroom-stack--script-argv (tty script &rest args)
+  "Argv running worktrees/SCRIPT with ARGS in the VM."
+  (funcall homeroom-stack-command-function tty
+           (mapconcat #'shell-quote-argument
+                      (cons (concat "/vagrant/worktrees/" script) args) " ")))
+
+(defun homeroom-stack--refresh-list (&rest _)
+  (when-let* ((buf (get-buffer homeroom-stack--list-buffer)))
+    (with-current-buffer buf (revert-buffer))))
+
+;;; Stack configs
+
+(defun homeroom-stack--path (&rest parts)
+  (expand-file-name (apply #'file-name-concat "worktrees" parts) homeroom-stack-root))
 
 (defun homeroom-stack-names ()
-  "Stack names from worktrees/configs/*.env."
+  "Stack names, from worktrees/configs/*.env."
   (mapcar #'file-name-base
-          (directory-files (expand-file-name "worktrees/configs" homeroom-stack-root)
-                           nil "\\.env\\'")))
+          (directory-files (homeroom-stack--path "configs") nil "\\.env\\'")))
 
-(defun homeroom-stack--argv (script tty &rest args)
-  "Argv running worktrees/SCRIPT with ARGS inside the container.
-TTY non-nil allocates a pseudo-terminal (needed by start.sh --debug)."
-  `("docker" "exec" ,@(if tty '("-it") '("-i"))
-    "-u" "vagrant" "-e" "SHELL=/bin/bash" ,homeroom-stack-container
-    "bash" "-lc"
-    ,(mapconcat #'shell-quote-argument
-                (cons (concat "/vagrant/worktrees/" script) args) " ")))
+(defun homeroom-stack-config (name)
+  "Alist of KEY . VALUE from stack NAME's .env file."
+  (with-temp-buffer
+    (insert-file-contents (homeroom-stack--path "configs" (concat name ".env")))
+    (let (alist)
+      (while (re-search-forward "^\\([A-Z_]+\\)=\\(.*\\)$" nil t)
+        (push (cons (match-string 1) (match-string 2)) alist))
+      alist)))
 
-(defun homeroom-stack-start (name flags)
-  "Start stack NAME with start.sh FLAGS (a string)."
-  (interactive
-   (let ((name (completing-read "Stack: " (homeroom-stack-names) nil t)))
-     (list name (read-string (format "start.sh %s " name) nil
-                             'homeroom-stack-flags-history))))
-  (homeroom-stack--run name (split-string-and-unquote flags)))
+(defun homeroom-stack--get (name key)
+  "Value of KEY in stack NAME's config, nil when unset or empty."
+  (let ((value (cdr (assoc key (homeroom-stack-config name)))))
+    (and value (not (string-empty-p value)) value)))
+
+(defun homeroom-stack--at-directory ()
+  "Stack whose API, frontend or e2e dir contains `default-directory'."
+  (let ((dir (expand-file-name default-directory)))
+    (seq-find (lambda (name)
+                (seq-some (lambda (key)
+                            (when-let* ((d (homeroom-stack--get name key)))
+                              (string-prefix-p
+                               (file-name-as-directory (expand-file-name d homeroom-stack-root))
+                               dir)))
+                          '("API_DIR" "FRONTEND_DIR" "E2E_DIR")))
+              (homeroom-stack-names))))
+
+(defun homeroom-stack--current ()
+  "Stack to act on: the open menu's, the list row's, or read one."
+  (or (transient-scope '(homeroom-stack-dispatch homeroom-stack-start homeroom-stack-stop))
+      (and (derived-mode-p 'homeroom-stack-list-mode) (tabulated-list-get-id))
+      (completing-read "Stack: " (homeroom-stack-names) nil t nil nil
+                       (homeroom-stack--at-directory))))
+
+;;; Status
+
+(defconst homeroom-stack--pids-probe
+  "cd /vagrant/worktrees/pids 2>/dev/null && for f in *.pid; do
+  [ -f \"$f\" ] || continue
+  if kill -0 \"$(cat \"$f\")\" 2>/dev/null; then s=up; else s=dead; fi
+  echo \"${f%.pid} $s\"
+done"
+  "Prints \"<stack>-<service> up|dead\" for every pid file.")
+
+;; ponytail: pid files only; a port held without a pid file (status.sh's
+;; "orphan?") shows as stopped.  Add an lsof pass if that bites.
+(defun homeroom-stack--pid-states ()
+  "Hash of \"<stack>-<service>\" to \"up\" or \"dead\", in one VM call."
+  (let ((default-directory (expand-file-name homeroom-stack-root))
+        (states (make-hash-table :test #'equal)))
+    (dolist (line (apply #'process-lines-ignore-status
+                         (funcall homeroom-stack-command-function nil
+                                  homeroom-stack--pids-probe)))
+      (when (string-match "\\`\\(\\S-+\\) \\(up\\|dead\\)\\'" line)
+        (puthash (match-string 1 line) (match-string 2 line) states)))
+    states))
+
+(defun homeroom-stack--state (states key)
+  (pcase (gethash key states)
+    ("up" (propertize "running" 'face 'success))
+    ("dead" (propertize "dead" 'face 'error))
+    (_ (propertize "stopped" 'face 'shadow))))
+
+(defun homeroom-stack--workers (states name)
+  "\"UP/TOTAL\" worker processes of stack NAME, or \"\" without workers."
+  (let ((re (concat "\\`" (regexp-quote name) "-w[1-9]-"))
+        (up 0) (total 0))
+    (maphash (lambda (key state)
+               (when (string-match-p re key)
+                 (setq total (1+ total))
+                 (when (equal state "up") (setq up (1+ up)))))
+             states)
+    (if (zerop total) "" (format "%d/%d" up total))))
+
+(defun homeroom-stack--entries ()
+  (let ((states (homeroom-stack--pid-states)))
+    (mapcar
+     (lambda (name)
+       (let ((get (lambda (key) (or (homeroom-stack--get name key) ""))))
+         (list name
+               (vector name
+                       (funcall get "SLOT")
+                       (homeroom-stack--state states (concat name "-rails"))
+                       (homeroom-stack--state states (concat name "-frontend"))
+                       (homeroom-stack--state states (concat name "-sidekiq"))
+                       (homeroom-stack--workers states name)
+                       (format "%s/%s" (funcall get "RAILS_PORT") (funcall get "FRONTEND_PORT"))
+                       (funcall get "API_DIR")
+                       (funcall get "FRONTEND_DIR")))))
+     (homeroom-stack-names))))
+
+(defun homeroom-stack--slot< (a b)
+  (< (string-to-number (aref (cadr a) 1)) (string-to-number (aref (cadr b) 1))))
+
+(defvar-keymap homeroom-stack-list-mode-map
+  :parent tabulated-list-mode-map
+  "?" #'homeroom-stack-dispatch
+  "h" #'homeroom-stack-dispatch
+  "s" #'homeroom-stack-start
+  "k" #'homeroom-stack-stop
+  "c" #'homeroom-stack-visit-config
+  "l" #'homeroom-stack-visit-log
+  "RET" #'homeroom-stack-visit-api
+  "f" #'homeroom-stack-visit-frontend
+  "b" #'homeroom-stack-browse-frontend)
+
+(define-derived-mode homeroom-stack-list-mode tabulated-list-mode "Stacks"
+  "Stacks in vagrant-devenv/worktrees/configs.
+\\{homeroom-stack-list-mode-map}"
+  (setq tabulated-list-format
+        [("Stack" 24 t) ("Slot" 4 homeroom-stack--slot<)
+         ("Rails" 8 t) ("Frontend" 8 t) ("Sidekiq" 8 t) ("Workers" 7 t)
+         ("Ports" 9 nil) ("API dir" 36 t) ("Frontend dir" 0 t)]
+        tabulated-list-sort-key '("Slot"))
+  (add-hook 'tabulated-list-revert-hook
+            (lambda () (setq tabulated-list-entries (homeroom-stack--entries)))
+            nil t)
+  (tabulated-list-init-header))
+
+(with-eval-after-load 'evil
+  (evil-set-initial-state 'homeroom-stack-list-mode 'emacs))
+
+;;;###autoload
+(defun homeroom-stack-list ()
+  "List vagrant-devenv stacks and the state of their services."
+  (interactive)
+  (pop-to-buffer (get-buffer-create homeroom-stack--list-buffer))
+  (unless (derived-mode-p 'homeroom-stack-list-mode)
+    (homeroom-stack-list-mode))
+  (revert-buffer))
+
+;;; Start
+
+(defun homeroom-stack--read-args-file ()
+  (when (file-exists-p homeroom-stack-args-file)
+    (with-temp-buffer
+      (insert-file-contents homeroom-stack-args-file)
+      (read (current-buffer)))))
+
+(defun homeroom-stack--saved-args (name)
+  (alist-get name (homeroom-stack--read-args-file) nil nil #'equal))
+
+(defun homeroom-stack--save-args (name args)
+  (let ((all (homeroom-stack--read-args-file)))
+    (setf (alist-get name all nil nil #'equal) args)
+    (with-temp-file homeroom-stack-args-file
+      (prin1 all (current-buffer)))))
+
+(defun homeroom-stack--start-flags (args)
+  "Turn transient ARGS into start.sh's argv."
+  (let ((key (transient-arg-value "--load-test-key=" args)))
+    (mapcan (lambda (arg)
+              (cond ((string-prefix-p "--load-test-key=" arg) nil)
+                    ((equal arg "--load-testing") (if key (list arg key) (list arg)))
+                    ((string-match "\\`\\(--[a-z-]+\\)=\\(.*\\)\\'" arg)
+                     (list (match-string 1 arg) (match-string 2 arg)))
+                    (t (list arg))))
+            args)))
+
+(defun homeroom-stack--run (name flags)
+  "Run start.sh NAME FLAGS in a `homeroom-stack-runner' buffer."
+  (let* ((default-directory (expand-file-name homeroom-stack-root))
+         (bufname (format "*stack: %s*" name))
+         (runner (if (and (eq homeroom-stack-runner 'compile) (member "--debug" flags))
+                     'vterm
+                   homeroom-stack-runner))
+         (argv (apply #'homeroom-stack--script-argv (not (eq runner 'compile))
+                      "start.sh" name flags))
+         (old (get-buffer bufname)))
+    (when old
+      (when (and (process-live-p (get-buffer-process old))
+                 (not (yes-or-no-p (format "%s is still running; kill it? " bufname))))
+        (user-error "Aborted"))
+      (let (kill-buffer-query-functions) (kill-buffer old)))
+    (pcase runner
+      ('comint
+       (pop-to-buffer (apply #'make-comint-in-buffer bufname (get-buffer-create bufname)
+                             (car argv) nil (cdr argv))))
+      ('vterm
+       (require 'vterm)
+       (let ((vterm-shell (mapconcat #'shell-quote-argument argv " "))
+             (vterm-kill-buffer-on-exit nil))
+         (vterm-other-window bufname)))
+      ('ghostel
+       (require 'ghostel)
+       (let ((buf (get-buffer-create bufname)))
+         ;; display first so ghostel sizes the pty to the window
+         (pop-to-buffer buf)
+         (ghostel-exec buf (car argv) (cdr argv))))
+      ('compile
+       (require 'ansi-color)
+       (with-current-buffer (compilation-start (mapconcat #'shell-quote-argument argv " ")
+                                               nil (lambda (_) bufname))
+         (add-hook 'compilation-filter-hook #'ansi-color-compilation-filter nil t))))
+    (when-let* ((proc (get-buffer-process bufname)))
+      (add-function :after (process-sentinel proc) #'homeroom-stack--refresh-list))))
+
+(defun homeroom-stack--do-start (args)
+  "Start the menu's stack with ARGS and remember them for next time."
+  (interactive (list (transient-args 'homeroom-stack-start)))
+  (let ((name (transient-scope 'homeroom-stack-start)))
+    (homeroom-stack--save-args name args)
+    (homeroom-stack--run name (homeroom-stack--start-flags args))))
+
+;;;###autoload (autoload 'homeroom-stack-start "homeroom-stack" nil t)
+(transient-define-prefix homeroom-stack-start (name)
+  "Start a stack with start.sh, remembering the options per stack."
+  :init-value (lambda (obj) (oset obj value (homeroom-stack--saved-args (oref obj scope))))
+  [:description (lambda () (format "start.sh %s" (transient-scope)))
+   ["Services"
+    ("-o" "Only one service" "--only=" :choices ("rails" "frontend" "sidekiq"))
+    ("-F" "No frontend" "--no-frontend")
+    ("-S" "With Sidekiq" "--with-sidekiq")
+    ("-d" "Debug (Rails in foreground)" "--debug")
+    ("-r" "Reuse ports 3000/8080" "--reuse-ports")]
+   ["Testing"
+    ("-e" "E2E mode" "--e2e")
+    ("-w" "E2E workers" "--workers=" :choices ("1" "2" "3" "4" "5" "6" "7" "8" "9"))
+    ("-l" "Load testing" "--load-testing")
+    ("-k" "Load test key" "--load-test-key=")]]
+  [("s" "Start" homeroom-stack--do-start)]
+  (interactive (list (homeroom-stack--current)))
+  (transient-setup 'homeroom-stack-start nil nil :scope name))
+
+;;; Stop
+
+(defun homeroom-stack--stop (service)
+  "Run stop.sh for the menu's stack, or only SERVICE when non-nil."
+  (let* ((name (transient-scope 'homeroom-stack-stop))
+         (default-directory (expand-file-name homeroom-stack-root))
+         (argv (apply #'homeroom-stack--script-argv nil "stop.sh" name
+                      (and service (list service)))))
+    (with-current-buffer (compilation-start (mapconcat #'shell-quote-argument argv " ")
+                                            nil (lambda (_) (format "*stack-stop: %s*" name)))
+      (add-hook 'compilation-finish-functions #'homeroom-stack--refresh-list nil t))))
+
+;;;###autoload (autoload 'homeroom-stack-stop "homeroom-stack" nil t)
+(transient-define-prefix homeroom-stack-stop (name)
+  "Stop a stack's services with stop.sh."
+  [:description (lambda () (format "stop.sh %s" (transient-scope)))
+   ("k" "Everything (with workers)" (lambda () (interactive) (homeroom-stack--stop nil)))
+   ("r" "Rails" (lambda () (interactive) (homeroom-stack--stop "rails")))
+   ("f" "Frontend" (lambda () (interactive) (homeroom-stack--stop "frontend")))
+   ("s" "Sidekiq" (lambda () (interactive) (homeroom-stack--stop "sidekiq")))]
+  (interactive (list (homeroom-stack--current)))
+  (transient-setup 'homeroom-stack-stop nil nil :scope name))
+
+;;; Visiting
+
+;;;###autoload
+(defun homeroom-stack-visit-config (name)
+  "Open stack NAME's worktrees/configs/NAME.env."
+  (interactive (list (homeroom-stack--current)))
+  (find-file (homeroom-stack--path "configs" (concat name ".env"))))
+
+;;;###autoload
+(defun homeroom-stack-visit-log (name)
+  "Tail one of stack NAME's service logs."
+  (interactive (list (homeroom-stack--current)))
+  (let* ((re (concat "\\`" (regexp-quote name)
+                     "-\\(rails\\|frontend\\|sidekiq\\|cloudflared\\|w[1-9]-[a-z]+\\|workers-[a-z-]+\\)\\.log\\'"))
+         (logs (directory-files (homeroom-stack--path "logs") nil re)))
+    (unless logs (user-error "No logs for %s" name))
+    (find-file (homeroom-stack--path "logs" (completing-read "Log: " logs nil t)))
+    (auto-revert-tail-mode 1)
+    (goto-char (point-max))))
+
+(defun homeroom-stack--visit-dir (name key)
+  (dired (expand-file-name (or (homeroom-stack--get name key)
+                               (user-error "%s has no %s" name key))
+                           homeroom-stack-root)))
+
+(defun homeroom-stack-visit-api (name)
+  "Open stack NAME's API worktree."
+  (interactive (list (homeroom-stack--current)))
+  (homeroom-stack--visit-dir name "API_DIR"))
+
+(defun homeroom-stack-visit-frontend (name)
+  "Open stack NAME's frontend worktree."
+  (interactive (list (homeroom-stack--current)))
+  (homeroom-stack--visit-dir name "FRONTEND_DIR"))
+
+(defun homeroom-stack-visit-e2e (name)
+  "Open stack NAME's e2e worktree."
+  (interactive (list (homeroom-stack--current)))
+  (homeroom-stack--visit-dir name "E2E_DIR"))
+
+(defun homeroom-stack-browse-frontend (name)
+  "Open stack NAME's frontend in a browser."
+  (interactive (list (homeroom-stack--current)))
+  (browse-url (format "http://localhost:%s" (homeroom-stack--get name "FRONTEND_PORT"))))
+
+(defun homeroom-stack-browse-api (name)
+  "Open stack NAME's Rails server in a browser."
+  (interactive (list (homeroom-stack--current)))
+  (browse-url (format "http://localhost:%s" (homeroom-stack--get name "RAILS_PORT"))))
+
+;;; Dispatch
+
+;;;###autoload (autoload 'homeroom-stack-dispatch "homeroom-stack" nil t)
+(transient-define-prefix homeroom-stack-dispatch (name)
+  "Everything you can do to one stack."
+  [:description (lambda () (format "Stack %s" (transient-scope)))
+   ["Run"
+    ("s" "Start..." homeroom-stack-start)
+    ("k" "Stop..." homeroom-stack-stop)
+    ("L" "List all stacks" homeroom-stack-list)]
+   ["Visit"
+    ("c" "Config .env" homeroom-stack-visit-config)
+    ("l" "Log" homeroom-stack-visit-log)
+    ("a" "API dir" homeroom-stack-visit-api)
+    ("f" "Frontend dir" homeroom-stack-visit-frontend)
+    ("e" "E2E dir" homeroom-stack-visit-e2e)]
+   ["Browse"
+    ("b" "Frontend" homeroom-stack-browse-frontend)
+    ("B" "API" homeroom-stack-browse-api)]]
+  (interactive (list (homeroom-stack--current)))
+  (transient-setup 'homeroom-stack-dispatch nil nil :scope name))
 
 (provide 'homeroom-stack)
 ;;; homeroom-stack.el ends here
