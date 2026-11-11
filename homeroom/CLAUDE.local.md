@@ -328,6 +328,46 @@ dotfiles. If the alias is missing, set it from the main `api` checkout:
 jj config set --repo aliases.precommit '["util", "exec", "--", "/Users/danielluna/ghq/github.com/dcluna/dotfiles/homeroom/jj-precommit"]'
 ```
 
+## Rebasing
+
+In a jj checkout, rebase in place with jj, as in "Rebase onto a newer base" in the
+`jj-megamerge` skill. Run the affected specs on the result. If it's wrong, undo it
+with `jj undo` (or `jj op restore <op-id>`, from `jj op log`), then report every
+conflict you resolved and how.
+
+The steps below are only for a checkout where git is the only option. Before
+rebasing there, suggest that I convert it to a colocated jj repo, and wait for my
+answer:
+
+- A plain git repo: `jj git init --colocate` from its root.
+- A non-colocated jj repo: `jj git colocation enable`.
+- A git worktree of the api repo: no conversion. Its branch is visible from the main
+  `api` checkout (run `jj git import` there), so do the rebase there with jj.
+
+If I say no, never rebase a branch in place. Whenever a task calls for a rebase
+(onto develop, onto another branch, or an interactive reorder), do it on a copy:
+
+1. From the host, create a copy worktree on a temporary branch that starts at the branch tip:
+
+   ```sh
+   git -C /Users/danielluna/Projects/vagrant-devenv/api worktree add ../api-<branch>-rebase -b <branch>-rebase <branch>
+   ```
+
+2. Run the rebase in that worktree. Resolve every conflict there, and run the affected specs
+   against the result before you touch the original branch.
+3. Only when the rebased copy works, move the original branch to it with `git reset`, so the
+   change is visible in the reflog. In the original worktree, use `git reset --keep <new-commit>`;
+   it refuses to run if it would overwrite uncommitted changes. Never `git reset --hard` over
+   uncommitted work.
+4. Remove the copy worktree and delete the temporary branch:
+
+   ```sh
+   git -C /Users/danielluna/Projects/vagrant-devenv/api worktree remove ../api-<branch>-rebase
+   git branch -D <branch>-rebase
+   ```
+
+5. Report every conflict you resolved and how.
+
 ## TLA+ models
 
 Whenever you model a flow in TLA+ (the `tlaplus-*` skills, a code review, or a
