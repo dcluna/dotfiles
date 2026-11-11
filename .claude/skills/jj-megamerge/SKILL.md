@@ -200,8 +200,54 @@ jj abandon '::bookmarks(glob:"<branch>--alt-*") ~ ::<feature>-megamerge'   # aft
 The layout above suits a small alternative: one commit on the branch tip, or one that
 replaces the top branch. An alternative that needs more than one commit and replaces a
 branch with other branches stacked above it is an alternative feature. Judge it by how
-the whole feature works with it, not by its diff alone. Give it its own copy of the
-branches stacked above it and its own megamerge:
+the whole feature works with it, not by its diff alone, so put the branches stacked
+above it on top of it too.
+
+Name its bookmarks `<branch>--alt-feature-<slug>`. Build it on the replaced branch's
+parent:
+
+```bash
+jj new <parent> -m "<message> (alt-feature: <slug>)"    # usually <feature>-start
+jj bookmark create <br1>--alt-feature-<slug> -r @
+# implement it over as many commits as it needs
+```
+
+First try a merge. Give the first commit above the replaced branch both versions as
+parents, so the stack above sits on both. If any commit in the feature ends up
+conflicted, undo and copy the stack instead (below). Resolve any existing conflicts
+before you try, so the check only sees the new ones:
+
+```text
+start -> B -> C (br1) -----------------\
+start -> F -> ... -> Z (br1--alt-feature-v2) -> D -> E (br2) -> <feature>-megamerge
+```
+
+```bash
+jj rebase -s 'children(<br1>) & ::<top>' -o <br1> -o <br1>--alt-feature-<slug>   # <top>: the stack's top bookmark
+jj log -r 'conflicts() & <feature>-start::'       # anything here: jj undo, then copy the stack
+```
+
+While the merge is in place, every branch above `<br1>` includes the alternative's
+commits. Don't push any of them until the user picks. When the user picks:
+
+```bash
+# Drop the alternative:
+jj rebase -s 'children(<br1>) & ::<top>' -o <br1>
+jj abandon '::<br1>--alt-feature-<slug> ~ ::<feature>-megamerge'
+# Replace <br1> with it (check the stack above doesn't need <br1>'s changes):
+jj rebase -s 'children(<br1>) & ::<top>' -o <br1>--alt-feature-<slug>
+jj abandon --retain-bookmarks '::<br1> ~ ::<feature>-start'
+jj bookmark set <br1> -r <br1>--alt-feature-<slug> --allow-backwards
+jj bookmark delete <br1>--alt-feature-<slug>
+```
+
+The user may also keep both. Then rename the alternative's bookmark to a branch name
+of its own, and it stays a parent of the stack.
+
+#### When the merge conflicts: copy the stack
+
+Give the alternative its own copy of the branches stacked above it and its own
+megamerge:
 
 ```text
 start -> B -> C (br1) -> D -> E (br2) ------------------------> <feature>-megamerge
@@ -211,14 +257,10 @@ start -> F -> ... -> Z (br1--alt-feature-v2) -> D' -> E' (br2--alt-feature-v2)
 
 Name every bookmark in the copy `<branch>--alt-feature-<slug>`, and the megamerge
 `<feature>-megamerge--alt-feature-<slug>`. That name doesn't match the `*-megamerge`
-glob, so it isn't mistaken for a separate feature. Build the alternative on the
-replaced branch's parent, then copy the branches above it and merge the rest of the
-feature:
+glob, so it isn't mistaken for a separate feature. Copy the branches above the
+alternative and merge the rest of the feature:
 
 ```bash
-jj new <parent> -m "<message> (alt-feature: <slug>)"    # usually <feature>-start
-jj bookmark create <br1>--alt-feature-<slug> -r @
-# implement it over as many commits as it needs, then:
 jj duplicate '<br1>..<top>' -o <br1>--alt-feature-<slug>  # D', E'; <top> is the stack's top bookmark
 jj bookmark create <br2>--alt-feature-<slug> -r <E'>    # one per copied bookmark, from duplicate's output
 jj new 'parents(<feature>-megamerge) ~ <top> | <top>--alt-feature-<slug>' \
