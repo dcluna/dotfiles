@@ -57,11 +57,15 @@ TTY non-nil means allocate a pseudo-terminal.  Called with
   "Argv running CMD through `vagrant ssh', with a pty if TTY."
   `("vagrant" "ssh" "--" ,@(and tty '("-t")) ,cmd))
 
-(defun homeroom-stack--script-argv (tty script &rest args)
-  "Argv running worktrees/SCRIPT with ARGS in the VM."
+(defun homeroom-stack--script-argv (tty env script &rest args)
+  "Argv running worktrees/SCRIPT with ARGS in the VM.
+ENV is a list of \"NAME=VALUE\" strings set for the script only; they go
+inside the remote command so the login shell's profile can't reset them."
   (funcall homeroom-stack-command-function tty
            (mapconcat #'shell-quote-argument
-                      (cons (concat "/vagrant/worktrees/" script) args) " ")))
+                      (append (and env (cons "env" env))
+                              (cons (concat "/vagrant/worktrees/" script) args))
+                      " ")))
 
 (defun homeroom-stack--refresh-list (&rest _)
   (when-let* ((buf (get-buffer homeroom-stack--list-buffer)))
@@ -224,25 +228,34 @@ done"
     (with-temp-file homeroom-stack-args-file
       (prin1 all (current-buffer)))))
 
+(defun homeroom-stack--start-env (args)
+  "\"NAME=VALUE\" strings from the --env= option in transient ARGS."
+  (let ((env (split-string-and-unquote (or (transient-arg-value "--env=" args) ""))))
+    (dolist (pair env env)
+      (unless (string-match-p "\\`[A-Za-z_][A-Za-z0-9_]*=" pair)
+        (user-error "Env entry %S is not NAME=VALUE" pair)))))
+
 (defun homeroom-stack--start-flags (args)
   "Turn transient ARGS into start.sh's argv."
   (let ((key (transient-arg-value "--load-test-key=" args)))
     (mapcan (lambda (arg)
               (cond ((string-prefix-p "--load-test-key=" arg) nil)
+                    ((string-prefix-p "--env=" arg) nil)
                     ((equal arg "--load-testing") (if key (list arg key) (list arg)))
                     ((string-match "\\`\\(--[a-z-]+\\)=\\(.*\\)\\'" arg)
                      (list (match-string 1 arg) (match-string 2 arg)))
                     (t (list arg))))
             args)))
 
-(defun homeroom-stack--run (name flags)
-  "Run start.sh NAME FLAGS in a `homeroom-stack-runner' buffer."
+(defun homeroom-stack--run (name flags &optional env)
+  "Run start.sh NAME FLAGS in a `homeroom-stack-runner' buffer.
+ENV is a list of \"NAME=VALUE\" strings for start.sh."
   (let* ((default-directory (expand-file-name homeroom-stack-root))
          (bufname (format "*stack: %s*" name))
          (runner (if (and (eq homeroom-stack-runner 'compile) (member "--debug" flags))
                      'vterm
                    homeroom-stack-runner))
-         (argv (apply #'homeroom-stack--script-argv (not (eq runner 'compile))
+         (argv (apply #'homeroom-stack--script-argv (not (eq runner 'compile)) env
                       "start.sh" name flags))
          (old (get-buffer bufname)))
     (when old
@@ -276,9 +289,10 @@ done"
 (defun homeroom-stack--do-start (args)
   "Start the menu's stack with ARGS and remember them for next time."
   (interactive (list (transient-args 'homeroom-stack-start)))
-  (let ((name (transient-scope 'homeroom-stack-start)))
+  (let ((name (transient-scope 'homeroom-stack-start))
+        (env (homeroom-stack--start-env args)))
     (homeroom-stack--save-args name args)
-    (homeroom-stack--run name (homeroom-stack--start-flags args))))
+    (homeroom-stack--run name (homeroom-stack--start-flags args) env)))
 
 ;;;###autoload (autoload 'homeroom-stack-start "homeroom-stack" nil t)
 (transient-define-prefix homeroom-stack-start (name)
@@ -295,7 +309,9 @@ done"
     ("-e" "E2E mode" "--e2e")
     ("-w" "E2E workers" "--workers=" :choices ("1" "2" "3" "4" "5" "6" "7" "8" "9"))
     ("-l" "Load testing" "--load-testing")
-    ("-k" "Load test key" "--load-test-key=")]]
+    ("-k" "Load test key" "--load-test-key=")]
+   ["Environment"
+    ("-E" "Env (NAME=VALUE ...)" "--env=")]]
   [("s" "Start" homeroom-stack--do-start)]
   (interactive (list (homeroom-stack--current)))
   (transient-setup 'homeroom-stack-start nil nil :scope name))
@@ -306,7 +322,7 @@ done"
   "Run stop.sh for the menu's stack, or only SERVICE when non-nil."
   (let* ((name (transient-scope 'homeroom-stack-stop))
          (default-directory (expand-file-name homeroom-stack-root))
-         (argv (apply #'homeroom-stack--script-argv nil "stop.sh" name
+         (argv (apply #'homeroom-stack--script-argv nil nil "stop.sh" name
                       (and service (list service)))))
     (with-current-buffer (compilation-start (mapconcat #'shell-quote-argument argv " ")
                                             nil (lambda (_) (format "*stack-stop: %s*" name)))
