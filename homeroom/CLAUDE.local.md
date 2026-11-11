@@ -236,6 +236,22 @@ not in a worktree per branch. Follow the `jj-megamerge` skill
 When I ask you to continue a feature, find its pair with `jj bookmark list '*-megamerge'`
 instead of starting a new one.
 
+## Presenting options
+
+In a jj checkout, trying a change is cheap, so whenever you give me options to choose
+from (approaches, fixes, designs), give each one:
+
+- **Cost:** your wall-clock time, a token bucket (S < 50k, M 50–200k, L > 200k), and
+  roughly how many files and lines it touches. Add how long I'd need to review it.
+  These are rough ranges; don't make them look precise.
+- **Target branch:** in a feature with several branches or a PR stack, the branch
+  the change belongs in. That's usually the lowest branch whose PR it fits. Say if it
+  needs a new branch, and if it would touch branches stacked above.
+
+When I ask you to implement more than one of them, build each in its own change and
+bookmark, side by side, as in "Competing alternatives" in the `jj-megamerge` skill.
+Don't pick the winner yourself.
+
 ## Creating worktrees
 
 Create a separate folder only when the work needs one: another agent is editing the main

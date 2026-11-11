@@ -110,6 +110,9 @@ jj log -r '<feature>-start::<feature>-megamerge'                          # one 
 jj log -r 'bookmarks(glob:"*-start")::bookmarks(glob:"*-megamerge")'      # all features
 ```
 
+`<feature>-start::<feature>-megamerge` hides competing alternatives, which sit outside
+the megamerge. To see them too, use `jj log -r '<feature>-start::'`.
+
 jj's default log revset shows every mutable commit, so majutsu's log buffer already
 includes the megamerges. Pass either revset with `-r` in the majutsu log transient to
 narrow it.
@@ -148,6 +151,47 @@ the megamerge commit and delete both bookmarks:
 ```bash
 jj abandon <feature>-megamerge
 jj bookmark delete <feature>-start <feature>-megamerge
+```
+
+## Competing alternatives
+
+When the user asks for several alternatives to the same change ("try both", "implement
+options A and C"), build each one in its own change with its own bookmark, so the user
+can compare them. Don't combine them in one change, and don't build one after another
+in the same branch.
+
+Put the alternatives side by side on one parent. Use the branch tip they would go into,
+or `<feature>-start` if they would be a new branch. Name each bookmark
+`<branch>--alt-<slug>`. Keep alternatives out of the megamerge, because merging rival
+versions of the same code only makes conflicts:
+
+```bash
+jj new <branch> -m "<message> (alt: <slug>)"      # <feature>-start for a new branch
+jj bookmark create <branch>--alt-<slug> -r @
+# implement it, run the pre-commit hooks, then do the next one the same way
+```
+
+An alternative may need several commits. Move its bookmark up with `jj new -A` and
+`jj bookmark set`, as in section 3. The invariant check doesn't apply to `--alt-`
+bookmarks until one is picked. Never push an alternative.
+
+When they're done, tell the user how to compare them:
+
+```bash
+jj log -r '<feature>-start::'
+jj diff --from <branch>--alt-<a> --to <branch>--alt-<b>
+jj edit <branch>--alt-<a>     # try one in the working copy
+```
+
+When the user picks one, move the branch bookmark to it, replace the old tip in the
+megamerge, then abandon the losers (abandon deletes their bookmarks). For a new branch,
+use `jj bookmark rename <branch>--alt-<slug> <branch>` instead of `set` and `delete`:
+
+```bash
+jj bookmark set <branch> -r <branch>--alt-<slug>
+jj bookmark delete <branch>--alt-<slug>
+jj rebase -s <feature>-megamerge -o 'heads(parents(<feature>-megamerge) | <branch>)'
+jj abandon '::bookmarks(glob:"<branch>--alt-*") ~ ::<feature>-megamerge'   # after the user confirms
 ```
 
 ## When a separate folder is necessary
