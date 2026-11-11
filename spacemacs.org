@@ -4549,7 +4549,11 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
 
    #+begin_src emacs-lisp
      (use-package majutsu
-       :straight (:host github :repo "0WD0/majutsu"))
+       :straight (:host github :repo "0WD0/majutsu")
+       :config
+       ;; orgit-style org links (majutsu:, majutsu-rev:), see elisp/majutsu-org.el
+       (with-eval-after-load 'org
+         (require 'majutsu-org nil t)))
    #+end_src
 ** Magit extensions
 *** Magit auto detach
