@@ -61,6 +61,21 @@ ast-grep run --pattern '<$TAG style={{$$$STYLES}} $$$REST>' --lang tsx path/to/s
 - Write commit messages that explain **why**, not just what changed.
 - Never combine unrelated changes in a single commit just because they happened in the same session.
 
+## Presenting options
+
+Whenever you give me options to choose from (approaches, fixes, designs), give each one:
+
+- **Cost:** your wall-clock time, a token bucket (S < 50k, M 50–200k, L > 200k), and
+  roughly how many files and lines it touches. Add how long I'd need to review it.
+  These are rough ranges; don't make them look precise.
+- **Target branch:** in a feature with several branches or a PR stack, the branch
+  the change belongs in. That's usually the lowest branch whose PR it fits. Say if it
+  needs a new branch, and if it would touch branches stacked above.
+
+In a jj repo, trying a change is cheap. When I ask you to implement more than one of
+the options, build each in its own change and bookmark, side by side, as in
+"Competing alternatives" in the `jj-megamerge` skill. Don't pick the winner yourself.
+
 ## HTTP Tool Preferences
 
 - Prefer `httpie` (`http` command) over `curl` when writing HTTP request examples or commands.
