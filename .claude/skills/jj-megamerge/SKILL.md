@@ -110,8 +110,9 @@ jj log -r '<feature>-start::<feature>-megamerge'                          # one 
 jj log -r 'bookmarks(glob:"*-start")::bookmarks(glob:"*-megamerge")'      # all features
 ```
 
-`<feature>-start::<feature>-megamerge` hides competing alternatives, which sit outside
-the megamerge. To see them too, use `jj log -r '<feature>-start::'`.
+`<feature>-start::<feature>-megamerge` hides competing alternatives and alternative
+features, which sit outside the megamerge. To see them too, use
+`jj log -r '<feature>-start::'`.
 
 jj's default log revset shows every mutable commit, so majutsu's log buffer already
 includes the megamerges. Pass either revset with `-r` in the majutsu log transient to
@@ -193,6 +194,59 @@ jj bookmark delete <branch>--alt-<slug>
 jj rebase -s <feature>-megamerge -o 'heads(parents(<feature>-megamerge) | <branch>)'
 jj abandon '::bookmarks(glob:"<branch>--alt-*") ~ ::<feature>-megamerge'   # after the user confirms
 ```
+
+### Alternative features
+
+The layout above suits a small alternative: one commit on the branch tip, or one that
+replaces the top branch. An alternative that needs more than one commit and replaces a
+branch with other branches stacked above it is an alternative feature. Judge it by how
+the whole feature works with it, not by its diff alone. Give it its own copy of the
+branches stacked above it and its own megamerge:
+
+```text
+start -> B -> C (br1) -> D -> E (br2) ------------------------> <feature>-megamerge
+start -> F -> ... -> Z (br1--alt-feature-v2) -> D' -> E' (br2--alt-feature-v2)
+                                    -> <feature>-megamerge--alt-feature-v2
+```
+
+Name every bookmark in the copy `<branch>--alt-feature-<slug>`, and the megamerge
+`<feature>-megamerge--alt-feature-<slug>`. That name doesn't match the `*-megamerge`
+glob, so it isn't mistaken for a separate feature. Build the alternative on the
+replaced branch's parent, then copy the branches above it and merge the rest of the
+feature:
+
+```bash
+jj new <parent> -m "<message> (alt-feature: <slug>)"    # usually <feature>-start
+jj bookmark create <br1>--alt-feature-<slug> -r @
+# implement it over as many commits as it needs, then:
+jj duplicate '<br1>..<top>' -o <br1>--alt-feature-<slug>  # D', E'; <top> is the stack's top bookmark
+jj bookmark create <br2>--alt-feature-<slug> -r <E'>    # one per copied bookmark, from duplicate's output
+jj new 'parents(<feature>-megamerge) ~ <top> | <top>--alt-feature-<slug>' \
+  -m "megamerge: <feature> (alt-feature: <slug>)"
+jj bookmark create <feature>-megamerge--alt-feature-<slug> -r @
+```
+
+Resolve conflicts in the copied branches, not in the megamerge. The copies don't
+follow later edits to the originals. If a stacked branch changes before the user
+picks, duplicate it again. Compare the two features with
+`jj diff --from <feature>-megamerge --to <feature>-megamerge--alt-feature-<slug>`, or
+`jj edit` either megamerge and run the app or the specs.
+
+When the user picks the alternative feature, abandon the losing stack and the old
+megamerge, keeping their bookmarks, then move each bookmark to its copy. If the
+original stack wins, abandon the copy instead
+(`jj abandon '::<feature>-megamerge--alt-feature-<slug> ~ ::<feature>-megamerge'`).
+
+```bash
+jj abandon --retain-bookmarks '::<feature>-megamerge ~ ::<feature>-megamerge--alt-feature-<slug>'
+for b in <br1> <br2> <feature>-megamerge; do
+  jj bookmark set $b -r $b--alt-feature-<slug> --allow-backwards &&
+    jj bookmark delete $b--alt-feature-<slug>
+done
+jj describe <feature>-megamerge -m "megamerge: <feature>"
+```
+
+Pushing the moved branch bookmarks rewrites their PRs. Tell the user before pushing.
 
 ## When a separate folder is necessary
 

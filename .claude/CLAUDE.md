@@ -74,7 +74,10 @@ Whenever you give me options to choose from (approaches, fixes, designs), give e
 
 In a jj repo, trying a change is cheap. When I ask you to implement more than one of
 the options, build each in its own change and bookmark, side by side, as in
-"Competing alternatives" in the `jj-megamerge` skill. Don't pick the winner yourself.
+"Competing alternatives" in the `jj-megamerge` skill. An alternative that takes more
+than one commit and replaces a branch with others stacked above it gets its own copy
+of that stack and its own megamerge ("Alternative features" in the skill), so I can
+judge it within the whole feature. Don't pick the winner yourself.
 
 ## HTTP Tool Preferences
 
