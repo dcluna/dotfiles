@@ -3,7 +3,8 @@
 ;; Minimal orgit-style links for majutsu (https://github.com/0WD0/majutsu/issues/76):
 ;;
 ;;   majutsu:/path/to/repo/           opens the Majutsu log for that repo
-;;   majutsu-rev:/path/to/repo/::REV  opens REV via `majutsu-diff-revset'
+;;   majutsu-rev:/path/to/repo/::REV  opens REV via `majutsu-diff-revset';
+;;                                    with C-u, jumps to REV in the log
 
 ;;; Code:
 
@@ -40,11 +41,16 @@
   "Open the Majutsu log for repo PATH."
   (majutsu-log (file-name-as-directory (expand-file-name path))))
 
-(defun majutsu-org-rev-follow (path _)
-  "Open the revision in PATH (REPO::REV) in a Majutsu diff buffer."
+(defun majutsu-org-rev-follow (path arg)
+  "Open the revision in PATH (REPO::REV) in a Majutsu diff buffer.
+With prefix ARG, jump to REV in the Majutsu log instead."
   (pcase-let ((`(,repo . ,rev) (majutsu-org--split path)))
     (let ((default-directory (file-name-as-directory (expand-file-name repo))))
-      (majutsu-diff-revset rev))))
+      (if arg
+          ;; Falls back to @ when REV is outside the log's revset.
+          (majutsu-log-setup-buffer rev)
+        ;; Default diff args (--git etc.); without them only the header shows.
+        (apply #'majutsu-diff-revset rev (majutsu-diff-arguments))))))
 
 (defun majutsu-org-complete (&optional _)
   "Complete a majutsu: link."
