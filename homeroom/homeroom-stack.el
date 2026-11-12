@@ -219,7 +219,7 @@ done"
   (when (file-exists-p homeroom-stack-args-file)
     (with-temp-buffer
       (insert-file-contents homeroom-stack-args-file)
-      (read (current-buffer)))))
+      (and (> (buffer-size) 0) (read (current-buffer))))))
 
 (defun homeroom-stack--saved-args (name)
   (alist-get name (homeroom-stack--read-args-file) nil nil #'equal))
