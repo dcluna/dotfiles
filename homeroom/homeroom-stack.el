@@ -59,14 +59,14 @@ TTY non-nil means allocate a pseudo-terminal.  Called with
   "Argv running CMD through `vagrant ssh', with a pty if TTY."
   `("vagrant" "ssh" "--" ,@(and tty '("-t")) ,cmd))
 
-(defun homeroom-stack--script-argv (tty env script &rest args)
+(defun homeroom-stack--script-argv (tty prefix script &rest args)
   "Argv running worktrees/SCRIPT with ARGS in the VM.
-ENV is a list of \"NAME=VALUE\" strings set for the script only; they go
-inside the remote command so the login shell's profile can't reset them."
+PREFIX is a list of words run before the script, such as \"env\" \"K=V\";
+it goes inside the remote command so the login shell's profile can't
+reset what it sets."
   (funcall homeroom-stack-command-function tty
            (mapconcat #'shell-quote-argument
-                      (append (and env (cons "env" env))
-                              (cons (concat "/vagrant/worktrees/" script) args))
+                      (append prefix (cons (concat "/vagrant/worktrees/" script) args))
                       " ")))
 
 (defun homeroom-stack--refresh-list (&rest _)
@@ -237,27 +237,64 @@ done"
       (unless (string-match-p "\\`[A-Za-z_][A-Za-z0-9_]*=" pair)
         (user-error "Env entry %S is not NAME=VALUE" pair)))))
 
+(defun homeroom-stack--host-env (file)
+  "\"NAME=VALUE\" strings for the variables FILE sets when bash sources it here."
+  (with-temp-buffer
+    (let ((status (call-process
+                   "bash" nil (list t nil) nil "--noprofile" "--norc" "-c"
+                   "env -0; printf '\\0--\\0'; set -a; . \"$1\" >/dev/null || exit; env -0"
+                   "_" (expand-file-name file))))
+      (unless (eql status 0)
+        (user-error "Sourcing %s on the host failed (exit %s)" file status)))
+    (pcase-let ((`(,before ,after)
+                 (split-string (buffer-string) "\0--\0")))
+      (let ((old (split-string before "\0" t)))
+        (seq-remove (lambda (pair) (or (member pair old) (string-prefix-p "_=" pair)))
+                    (split-string after "\0" t))))))
+
+(defun homeroom-stack--stage-vm-env (name file)
+  "Copy FILE to the shared mount for stack NAME; return its path in the VM."
+  (let ((staged (homeroom-stack--path "pids" (concat name ".vm-env"))))
+    (copy-file (expand-file-name file) staged t)
+    (set-file-modes staged #o600)
+    (concat "/vagrant/worktrees/pids/" name ".vm-env")))
+
+(defun homeroom-stack--env-prefix (name args)
+  "Words before start.sh setting the env from transient ARGS for stack NAME.
+Precedence: host env file < VM env file < --env."
+  (let ((host-file (transient-arg-value "--host-env-file=" args))
+        (vm-file (transient-arg-value "--vm-env-file=" args))
+        (env (homeroom-stack--start-env args)))
+    (append
+     (when-let* ((host (and host-file (homeroom-stack--host-env host-file))))
+       (cons "env" host))
+     (and vm-file
+          (list "bash" "-c" "set -a; . \"$1\" || exit; set +a; shift; exec \"$@\"" "_"
+                (homeroom-stack--stage-vm-env name vm-file)))
+     (and env (cons "env" env)))))
+
 (defun homeroom-stack--start-flags (args)
   "Turn transient ARGS into start.sh's argv."
   (let ((key (transient-arg-value "--load-test-key=" args)))
     (mapcan (lambda (arg)
               (cond ((string-prefix-p "--load-test-key=" arg) nil)
-                    ((string-prefix-p "--env=" arg) nil)
+                    ((string-match-p "\\`--\\(env\\|host-env-file\\|vm-env-file\\)=" arg) nil)
                     ((equal arg "--load-testing") (if key (list arg key) (list arg)))
                     ((string-match "\\`\\(--[a-z-]+\\)=\\(.*\\)\\'" arg)
                      (list (match-string 1 arg) (match-string 2 arg)))
                     (t (list arg))))
             args)))
 
-(defun homeroom-stack--run (name flags &optional env)
+(defun homeroom-stack--run (name flags &optional prefix)
   "Run start.sh NAME FLAGS in a `homeroom-stack-runner' buffer.
-ENV is a list of \"NAME=VALUE\" strings for start.sh."
+PREFIX is a list of words run before start.sh, as built by
+`homeroom-stack--env-prefix'."
   (let* ((default-directory (expand-file-name homeroom-stack-root))
          (bufname (format "*stack: %s*" name))
          (runner (if (and (eq homeroom-stack-runner 'compile) (member "--debug" flags))
                      'vterm
                    homeroom-stack-runner))
-         (argv (apply #'homeroom-stack--script-argv (not (eq runner 'compile)) env
+         (argv (apply #'homeroom-stack--script-argv (not (eq runner 'compile)) prefix
                       "start.sh" name flags))
          (old (get-buffer bufname)))
     (when old
@@ -291,10 +328,10 @@ ENV is a list of \"NAME=VALUE\" strings for start.sh."
 (defun homeroom-stack--do-start (args)
   "Start the menu's stack with ARGS and remember them for next time."
   (interactive (list (transient-args 'homeroom-stack-start)))
-  (let ((name (transient-scope 'homeroom-stack-start))
-        (env (homeroom-stack--start-env args)))
+  (let* ((name (transient-scope 'homeroom-stack-start))
+         (prefix (homeroom-stack--env-prefix name args)))
     (homeroom-stack--save-args name args)
-    (homeroom-stack--run name (homeroom-stack--start-flags args) env)))
+    (homeroom-stack--run name (homeroom-stack--start-flags args) prefix)))
 
 ;;;###autoload (autoload 'homeroom-stack-start "homeroom-stack" nil t)
 (transient-define-prefix homeroom-stack-start (name)
@@ -313,7 +350,11 @@ ENV is a list of \"NAME=VALUE\" strings for start.sh."
     ("-l" "Load testing" "--load-testing")
     ("-k" "Load test key" "--load-test-key=")]
    ["Environment"
-    ("-E" "Env (NAME=VALUE ...)" "--env=")]]
+    ("-E" "Env (NAME=VALUE ...)" "--env=")
+    ("-H" "Env file, sourced on the host" "--host-env-file="
+     :reader transient-read-existing-file)
+    ("-V" "Env file, sourced in the VM" "--vm-env-file="
+     :reader transient-read-existing-file)]]
   [("s" "Start" homeroom-stack--do-start)]
   (interactive (list (homeroom-stack--current)))
   (transient-setup 'homeroom-stack-start nil nil :scope name))
