@@ -2756,7 +2756,7 @@ _u_pdate
 (use-package just-mode :ensure t)
 (use-package justl
   :straight (justl :fetcher github :repo "psibi/justl.el")
-  :config (spacemacs/set-leader-keys "oj" 'justl)
+  :config (spacemacs/set-leader-keys "oJ" 'justl)
           (evilified-state-evilify-map justl-mode-map :mode justl-mode)
   :ensure t)
 ;; :custom
@@ -2796,7 +2796,18 @@ _u_pdate
 ;;   :config
 ;;   (magit-difftastic-mode +1))
 (use-package majutsu
-  :straight (:host github :repo "0WD0/majutsu"))
+  :straight (:host github :repo "0WD0/majutsu")
+  :config
+  (let ((jj-keymap (make-sparse-keymap)))
+    (define-key jj-keymap "s" 'majutsu)
+    (define-key jj-keymap "c" 'majutsu-row-copy-field)
+    (evil-leader/set-key (kbd "o j") jj-keymap)
+    ;; (spacemacs/set-leader-keys "oj" jj-keymap)
+    ;; (evil-leader/set-key (kbd "oj") jj-keymap)
+    (spacemacs/declare-prefix "o j" "jujutsu"))
+  ;; orgit-style org links (majutsu:, majutsu-rev:), see elisp/majutsu-org.el
+  (with-eval-after-load 'org
+    (require 'majutsu-org nil t)))
 (use-package magit-auto-detach
   :after magit)
 (use-package comment-dwim-2

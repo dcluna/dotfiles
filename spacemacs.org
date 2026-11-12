@@ -4467,7 +4467,7 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
       (use-package just-mode :ensure t)
       (use-package justl
         :straight (justl :fetcher github :repo "psibi/justl.el")
-        :config (spacemacs/set-leader-keys "oj" 'justl)
+        :config (spacemacs/set-leader-keys "oJ" 'justl)
                 (evilified-state-evilify-map justl-mode-map :mode justl-mode)
         :ensure t)
       ;; :custom
@@ -4551,6 +4551,13 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
      (use-package majutsu
        :straight (:host github :repo "0WD0/majutsu")
        :config
+       (let ((jj-keymap (make-sparse-keymap)))
+         (define-key jj-keymap "s" 'majutsu)
+         (define-key jj-keymap "c" 'majutsu-row-copy-field)
+         (evil-leader/set-key (kbd "o j") jj-keymap)
+         ;; (spacemacs/set-leader-keys "oj" jj-keymap)
+         ;; (evil-leader/set-key (kbd "oj") jj-keymap)
+         (spacemacs/declare-prefix "o j" "jujutsu"))
        ;; orgit-style org links (majutsu:, majutsu-rev:), see elisp/majutsu-org.el
        (with-eval-after-load 'org
          (require 'majutsu-org nil t)))
