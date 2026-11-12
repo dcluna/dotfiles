@@ -111,7 +111,8 @@ reset what it sets."
 
 (defun homeroom-stack--current ()
   "Stack to act on: the open menu's, the list row's, or read one."
-  (or (transient-scope '(homeroom-stack-dispatch homeroom-stack-start homeroom-stack-stop))
+  (or (transient-scope '(homeroom-stack-dispatch homeroom-stack-start homeroom-stack-stop
+                         homeroom-stack-e2e))
       (and (derived-mode-p 'homeroom-stack-list-mode) (tabulated-list-get-id))
       (completing-read "Stack: " (homeroom-stack-names) nil t nil nil
                        (homeroom-stack--at-directory))))
@@ -182,6 +183,7 @@ done"
   "h" #'homeroom-stack-dispatch
   "s" #'homeroom-stack-start
   "k" #'homeroom-stack-stop
+  "t" #'homeroom-stack-e2e
   "c" #'homeroom-stack-visit-config
   "l" #'homeroom-stack-visit-log
   "RET" #'homeroom-stack-visit-api
@@ -221,14 +223,30 @@ done"
       (insert-file-contents homeroom-stack-args-file)
       (and (> (buffer-size) 0) (read (current-buffer))))))
 
-(defun homeroom-stack--saved-args (name)
-  (alist-get name (homeroom-stack--read-args-file) nil nil #'equal))
+(defun homeroom-stack--saved-args (command name)
+  "Last ARGS used with transient COMMAND on stack NAME."
+  (alist-get (cons command name) (homeroom-stack--read-args-file) nil nil #'equal))
 
-(defun homeroom-stack--save-args (name args)
+(defun homeroom-stack--save-args (command name args)
   (let ((all (homeroom-stack--read-args-file)))
-    (setf (alist-get name all nil nil #'equal) args)
+    (setf (alist-get (cons command name) all nil nil #'equal) args)
     (with-temp-file homeroom-stack-args-file
       (prin1 all (current-buffer)))))
+
+(defun homeroom-stack--init-saved-args (obj)
+  "Transient :init-value restoring OBJ's last args for its stack."
+  (oset obj value (homeroom-stack--saved-args (oref obj command) (oref obj scope))))
+
+(transient-define-group homeroom-stack--env-group
+  ["Environment"
+   ("-E" "Env (NAME=VALUE ...)" "--env=")
+   ("-H" "Env file, sourced on the host" "--host-env-file="
+    :reader transient-read-existing-file)
+   ("-V" "Env file, sourced in the VM" "--vm-env-file="
+    :reader transient-read-existing-file)])
+
+(defconst homeroom-stack--env-arg-re "\\`--\\(env\\|host-env-file\\|vm-env-file\\)="
+  "Args of `homeroom-stack--env-group', which never reach the scripts.")
 
 (defun homeroom-stack--start-env (args)
   "\"NAME=VALUE\" strings from the --env= option in transient ARGS."
@@ -252,16 +270,17 @@ done"
         (seq-remove (lambda (pair) (or (member pair old) (string-prefix-p "_=" pair)))
                     (split-string after "\0" t))))))
 
-(defun homeroom-stack--stage-vm-env (name file)
-  "Copy FILE to the shared mount for stack NAME; return its path in the VM."
-  (let ((staged (homeroom-stack--path "pids" (concat name ".vm-env"))))
+(defun homeroom-stack--stage-vm-env (tag file)
+  "Copy FILE to the shared mount as TAG.vm-env; return its path in the VM."
+  (let ((staged (homeroom-stack--path "pids" (concat tag ".vm-env"))))
     (copy-file (expand-file-name file) staged t)
     (set-file-modes staged #o600)
-    (concat "/vagrant/worktrees/pids/" name ".vm-env")))
+    (concat "/vagrant/worktrees/pids/" tag ".vm-env")))
 
-(defun homeroom-stack--env-prefix (name args)
-  "Words before start.sh setting the env from transient ARGS for stack NAME.
-Precedence: host env file < VM env file < --env."
+(defun homeroom-stack--env-prefix (tag args)
+  "Words that set the env from transient ARGS before the command they precede.
+TAG names the staged VM env file.  Precedence: host env file < VM env
+file < --env."
   (let ((host-file (transient-arg-value "--host-env-file=" args))
         (vm-file (transient-arg-value "--vm-env-file=" args))
         (env (homeroom-stack--start-env args)))
@@ -270,7 +289,7 @@ Precedence: host env file < VM env file < --env."
        (cons "env" host))
      (and vm-file
           (list "bash" "-c" "set -a; . \"$1\" || exit; set +a; shift; exec \"$@\"" "_"
-                (homeroom-stack--stage-vm-env name vm-file)))
+                (homeroom-stack--stage-vm-env tag vm-file)))
      (and env (cons "env" env)))))
 
 (defun homeroom-stack--start-flags (args)
@@ -278,24 +297,21 @@ Precedence: host env file < VM env file < --env."
   (let ((key (transient-arg-value "--load-test-key=" args)))
     (mapcan (lambda (arg)
               (cond ((string-prefix-p "--load-test-key=" arg) nil)
-                    ((string-match-p "\\`--\\(env\\|host-env-file\\|vm-env-file\\)=" arg) nil)
+                    ((string-match-p homeroom-stack--env-arg-re arg) nil)
                     ((equal arg "--load-testing") (if key (list arg key) (list arg)))
                     ((string-match "\\`\\(--[a-z-]+\\)=\\(.*\\)\\'" arg)
                      (list (match-string 1 arg) (match-string 2 arg)))
                     (t (list arg))))
             args)))
 
-(defun homeroom-stack--run (name flags &optional prefix)
-  "Run start.sh NAME FLAGS in a `homeroom-stack-runner' buffer.
-PREFIX is a list of words run before start.sh, as built by
-`homeroom-stack--env-prefix'."
+(defun homeroom-stack--run (bufname make-argv &optional interactive)
+  "Run (MAKE-ARGV TTY) in BUFNAME, a `homeroom-stack-runner' buffer.
+INTERACTIVE non-nil needs a terminal, so the `compile' runner uses vterm."
   (let* ((default-directory (expand-file-name homeroom-stack-root))
-         (bufname (format "*stack: %s*" name))
-         (runner (if (and (eq homeroom-stack-runner 'compile) (member "--debug" flags))
+         (runner (if (and interactive (eq homeroom-stack-runner 'compile))
                      'vterm
                    homeroom-stack-runner))
-         (argv (apply #'homeroom-stack--script-argv (not (eq runner 'compile)) prefix
-                      "start.sh" name flags))
+         (argv (funcall make-argv (not (eq runner 'compile))))
          (old (get-buffer bufname)))
     (when old
       (when (and (process-live-p (get-buffer-process old))
@@ -329,14 +345,18 @@ PREFIX is a list of words run before start.sh, as built by
   "Start the menu's stack with ARGS and remember them for next time."
   (interactive (list (transient-args 'homeroom-stack-start)))
   (let* ((name (transient-scope 'homeroom-stack-start))
-         (prefix (homeroom-stack--env-prefix name args)))
-    (homeroom-stack--save-args name args)
-    (homeroom-stack--run name (homeroom-stack--start-flags args) prefix)))
+         (prefix (homeroom-stack--env-prefix (concat name ".start") args))
+         (flags (homeroom-stack--start-flags args)))
+    (homeroom-stack--save-args 'homeroom-stack-start name args)
+    (homeroom-stack--run (format "*stack: %s*" name)
+                         (lambda (tty)
+                           (apply #'homeroom-stack--script-argv tty prefix "start.sh" name flags))
+                         (member "--debug" flags))))
 
 ;;;###autoload (autoload 'homeroom-stack-start "homeroom-stack" nil t)
 (transient-define-prefix homeroom-stack-start (name)
   "Start a stack with start.sh, remembering the options per stack."
-  :init-value (lambda (obj) (oset obj value (homeroom-stack--saved-args (oref obj scope))))
+  :init-value #'homeroom-stack--init-saved-args
   [:description (lambda () (format "start.sh %s" (transient-scope)))
    ["Services"
     ("-o" "Only one service" "--only=" :choices ("rails" "frontend" "sidekiq"))
@@ -349,15 +369,79 @@ PREFIX is a list of words run before start.sh, as built by
     ("-w" "E2E workers" "--workers=" :choices ("1" "2" "3" "4" "5" "6" "7" "8" "9"))
     ("-l" "Load testing" "--load-testing")
     ("-k" "Load test key" "--load-test-key=")]
-   ["Environment"
-    ("-E" "Env (NAME=VALUE ...)" "--env=")
-    ("-H" "Env file, sourced on the host" "--host-env-file="
-     :reader transient-read-existing-file)
-    ("-V" "Env file, sourced in the VM" "--vm-env-file="
-     :reader transient-read-existing-file)]]
+   homeroom-stack--env-group]
   [("s" "Start" homeroom-stack--do-start)]
   (interactive (list (homeroom-stack--current)))
   (transient-setup 'homeroom-stack-start nil nil :scope name))
+
+;;; E2E
+
+(defun homeroom-stack--e2e-dir (name)
+  (or (homeroom-stack--get name "E2E_DIR")
+      (user-error "%s has no e2e worktree; add one with setup.sh api <branch> --e2e" name)))
+
+(defun homeroom-stack--read-e2e-files (prompt initial-input _history)
+  "Read spec files of the menu's e2e worktree, relative to its root."
+  (let* ((root (file-name-as-directory
+                (expand-file-name (homeroom-stack--e2e-dir (transient-scope 'homeroom-stack-e2e))
+                                  homeroom-stack-root)))
+         (specs (mapcar (lambda (f) (file-relative-name f root))
+                        (directory-files-recursively (expand-file-name "tests" root)
+                                                     "\\.test\\.ts\\'")))
+         (here (and buffer-file-name (string-prefix-p root buffer-file-name)
+                    (file-relative-name buffer-file-name root)))
+         (files (completing-read-multiple
+                 prompt specs nil t
+                 (if initial-input (string-replace " " "," initial-input) here))))
+    (and files (string-join files " "))))
+
+(defun homeroom-stack--e2e-argv (name tty prefix args)
+  "Argv running the e2e suite of stack NAME with transient ARGS.
+direnv loads the worktree's .envrc (its URLs and workers file) first,
+so PREFIX's variables override it."
+  (let ((files (split-string (or (transient-arg-value "--files=" args) "")))
+        (flags (seq-remove (lambda (arg)
+                             (or (string-match-p homeroom-stack--env-arg-re arg)
+                                 (string-prefix-p "--files=" arg)))
+                           args)))
+    (funcall homeroom-stack-command-function tty
+             (concat "cd " (shell-quote-argument (concat "/vagrant/" (homeroom-stack--e2e-dir name)))
+                     " && "
+                     (mapconcat #'shell-quote-argument
+                                (append '("direnv" "exec" ".") prefix
+                                        '("npm" "run" "test" "--") files flags)
+                                " ")))))
+
+(defun homeroom-stack--do-e2e (args)
+  "Run the menu's stack's e2e suite with ARGS and remember them for next time."
+  (interactive (list (transient-args 'homeroom-stack-e2e)))
+  (let* ((name (transient-scope 'homeroom-stack-e2e))
+         (prefix (homeroom-stack--env-prefix (concat name ".e2e") args)))
+    (homeroom-stack--e2e-dir name)
+    (homeroom-stack--save-args 'homeroom-stack-e2e name args)
+    (homeroom-stack--run (format "*stack-e2e: %s*" name)
+                         (lambda (tty) (homeroom-stack--e2e-argv name tty prefix args)))))
+
+;;;###autoload (autoload 'homeroom-stack-e2e "homeroom-stack" nil t)
+(transient-define-prefix homeroom-stack-e2e (name)
+  "Run a stack's e2e suite (npm run test), remembering the options per stack.
+The stack must be running with --e2e or --workers."
+  :init-value #'homeroom-stack--init-saved-args
+  [:description (lambda () (format "e2e %s" (transient-scope)))
+   ["Select"
+    ("-f" "Files (all when empty)" "--files=" :reader homeroom-stack--read-e2e-files)
+    ("-g" "Grep" "--grep=")
+    ("-G" "Grep, fixed string" "--fgrep=")]
+   ["Run"
+    ("-w" "Workers" "--workers=" :choices ("1" "2" "3" "4" "5" "6" "7" "8" "9"))
+    ("-r" "Retries" "--retries=")
+    ("-k" "Keep snapshots" "--no-purge-snapshots")
+    ("-c" "Capture server logs" "--capture-server-logs")
+    ("-b" "Browser logs" "--browser-logs")]
+   homeroom-stack--env-group]
+  [("t" "Run tests" homeroom-stack--do-e2e)]
+  (interactive (list (homeroom-stack--current)))
+  (transient-setup 'homeroom-stack-e2e nil nil :scope name))
 
 ;;; Stop
 
@@ -441,6 +525,7 @@ PREFIX is a list of words run before start.sh, as built by
    ["Run"
     ("s" "Start..." homeroom-stack-start)
     ("k" "Stop..." homeroom-stack-stop)
+    ("t" "E2E tests..." homeroom-stack-e2e)
     ("L" "List all stacks" homeroom-stack-list)]
    ["Visit"
     ("c" "Config .env" homeroom-stack-visit-config)
