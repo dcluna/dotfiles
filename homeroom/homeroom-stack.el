@@ -88,7 +88,7 @@ reset what it sets."
   (with-temp-buffer
     (insert-file-contents (homeroom-stack--path "configs" (concat name ".env")))
     (let (alist)
-      (while (re-search-forward "^\\([A-Z_]+\\)=\\(.*\\)$" nil t)
+      (while (re-search-forward "^\\([A-Z_][A-Z0-9_]*\\)=\\(.*\\)$" nil t)
         (push (cons (match-string 1) (match-string 2)) alist))
       alist)))
 
