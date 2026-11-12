@@ -50,7 +50,9 @@ TTY non-nil means allocate a pseudo-terminal.  Called with
 
 (defun homeroom-stack-docker-command (tty cmd)
   "Argv running CMD in `homeroom-stack-container', with a pty if TTY."
-  `("docker" "exec" ,(if tty "-it" "-i") "-u" "vagrant" "-e" "SHELL=/bin/bash"
+  ;; docker exec leaves USER/LOGNAME unset; .envrc files branch on $USER
+  `("docker" "exec" ,(if tty "-it" "-i") "-u" "vagrant"
+    "-e" "SHELL=/bin/bash" "-e" "USER=vagrant" "-e" "LOGNAME=vagrant"
     ,homeroom-stack-container "bash" "-lc" ,cmd))
 
 (defun homeroom-stack-vagrant-command (tty cmd)
