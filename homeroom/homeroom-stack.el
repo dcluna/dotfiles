@@ -190,18 +190,40 @@ done"
   "f" #'homeroom-stack-visit-frontend
   "b" #'homeroom-stack-browse-frontend)
 
+(defconst homeroom-stack--columns
+  '(("Stack" t) ("Slot" homeroom-stack--slot<)
+    ("Rails" t) ("Frontend" t) ("Sidekiq" t) ("Workers" t)
+    ("Ports" nil) ("API dir" t) ("Frontend dir" t))
+  "Column names and sort predicates of the stack list.")
+
+(defun homeroom-stack--fit-format (entries)
+  "Size each column to its widest cell in ENTRIES, with a 3-space gap.
+Fixed widths let long stack names and dirs run into the next column."
+  (let ((last (1- (length homeroom-stack--columns))))
+    (setq tabulated-list-format
+          (vconcat
+           (seq-map-indexed
+            (lambda (col i)
+              (list (car col)
+                    (if (= i last) 0
+                      (apply #'max (string-width (car col))
+                             (mapcar (lambda (e) (string-width (aref (cadr e) i)))
+                                     entries)))
+                    (cadr col)
+                    :pad-right 3))
+            homeroom-stack--columns)))
+    (tabulated-list-init-header)))
+
 (define-derived-mode homeroom-stack-list-mode tabulated-list-mode "Stacks"
   "Stacks in vagrant-devenv/worktrees/configs.
 \\{homeroom-stack-list-mode-map}"
-  (setq tabulated-list-format
-        [("Stack" 24 t) ("Slot" 4 homeroom-stack--slot<)
-         ("Rails" 8 t) ("Frontend" 8 t) ("Sidekiq" 8 t) ("Workers" 7 t)
-         ("Ports" 9 nil) ("API dir" 36 t) ("Frontend dir" 0 t)]
-        tabulated-list-sort-key '("Slot"))
+  (setq tabulated-list-sort-key '("Slot"))
   (add-hook 'tabulated-list-revert-hook
-            (lambda () (setq tabulated-list-entries (homeroom-stack--entries)))
+            (lambda ()
+              (setq tabulated-list-entries (homeroom-stack--entries))
+              (homeroom-stack--fit-format tabulated-list-entries))
             nil t)
-  (tabulated-list-init-header))
+  (homeroom-stack--fit-format nil))
 
 (with-eval-after-load 'evil
   (evil-set-initial-state 'homeroom-stack-list-mode 'emacs))
