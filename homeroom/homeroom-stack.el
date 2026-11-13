@@ -120,31 +120,63 @@ reset what it sets."
 ;;; Status
 
 (defconst homeroom-stack--pids-probe
-  "cd /vagrant/worktrees/pids 2>/dev/null && for f in *.pid; do
+  "cd /vagrant/worktrees/pids 2>/dev/null || exit 0
+ports=$(awk 'NR == FNR { sid[$1] = $2; next } { print sid[$1], $2 }' \\
+  <(ps -eo pid=,sid=) \\
+  <(ss -tlnpH 2>/dev/null | awk '{ n = split($4, a, \":\"); s = $0
+      while (match(s, /pid=[0-9]+/)) { print substr(s, RSTART + 4, RLENGTH - 4), a[n]; s = substr(s, RSTART + RLENGTH) } }') \\
+  | sort -k2,2n)
+for f in *.pid; do
   [ -f \"$f\" ] || continue
-  if kill -0 \"$(cat \"$f\")\" 2>/dev/null; then s=up; else s=dead; fi
-  echo \"${f%.pid} $s\"
+  p=$(cat \"$f\")
+  if kill -0 \"$p\" 2>/dev/null; then
+    echo \"${f%.pid} up $(echo \"$ports\" | awk -v p=\"$p\" '$1 == p { print $2; exit }')\"
+  else
+    echo \"${f%.pid} dead\"
+  fi
 done"
-  "Prints \"<stack>-<service> up|dead\" for every pid file.")
+  "Prints \"<stack>-<service> up [PORT]|dead\" for every pid file.
+start.sh runs each service under setsid, so PORT is the lowest TCP
+port any process of the pid's session listens on.")
 
 ;; ponytail: pid files only; a port held without a pid file (status.sh's
 ;; "orphan?") shows as stopped.  Add an lsof pass if that bites.
 (defun homeroom-stack--pid-states ()
-  "Hash of \"<stack>-<service>\" to \"up\" or \"dead\", in one VM call."
+  "Hash of \"<stack>-<service>\" to (STATE PORT), in one VM call.
+STATE is \"up\" or \"dead\"; PORT is the live listening port or nil."
   (let ((default-directory (expand-file-name homeroom-stack-root))
         (states (make-hash-table :test #'equal)))
     (dolist (line (apply #'process-lines-ignore-status
                          (funcall homeroom-stack-command-function nil
                                   homeroom-stack--pids-probe)))
-      (when (string-match "\\`\\(\\S-+\\) \\(up\\|dead\\)\\'" line)
-        (puthash (match-string 1 line) (match-string 2 line) states)))
+      (when (string-match "\\`\\(\\S-+\\) \\(up\\|dead\\) ?\\([0-9]*\\)\\'" line)
+        (puthash (match-string 1 line)
+                 (list (match-string 2 line)
+                       (let ((port (match-string 3 line)))
+                         (unless (string-empty-p port) port)))
+                 states)))
     states))
 
 (defun homeroom-stack--state (states key)
-  (pcase (gethash key states)
+  (pcase (car (gethash key states))
     ("up" (propertize "running" 'face 'success))
     ("dead" (propertize "dead" 'face 'error))
     (_ (propertize "stopped" 'face 'shadow))))
+
+(defun homeroom-stack--ports (states name)
+  "Configured \"RAILS/FRONTEND\" ports of NAME, plus the live ones when
+they differ (start.sh --reuse-ports runs on 3000/8080)."
+  (let* ((cfg (list (homeroom-stack--get name "RAILS_PORT")
+                    (homeroom-stack--get name "FRONTEND_PORT")))
+         (live (list (cadr (gethash (concat name "-rails") states))
+                     (cadr (gethash (concat name "-frontend") states))))
+         (shown (format "%s/%s" (or (nth 0 cfg) "") (or (nth 1 cfg) ""))))
+    (if (seq-every-p #'identity
+                     (seq-mapn (lambda (c l) (or (null l) (equal c l))) cfg live))
+        shown
+      (propertize (format "%s → %s/%s" shown (or (nth 0 live) "-") (or (nth 1 live) "-"))
+                  'face 'warning
+                  'help-echo "Configured ports → ports the running services listen on"))))
 
 (defun homeroom-stack--workers (states name)
   "\"UP/TOTAL\" worker processes of stack NAME, or \"\" without workers."
@@ -153,7 +185,7 @@ done"
     (maphash (lambda (key state)
                (when (string-match-p re key)
                  (setq total (1+ total))
-                 (when (equal state "up") (setq up (1+ up)))))
+                 (when (equal (car state) "up") (setq up (1+ up)))))
              states)
     (if (zerop total) "" (format "%d/%d" up total))))
 
@@ -169,7 +201,7 @@ done"
                        (homeroom-stack--state states (concat name "-frontend"))
                        (homeroom-stack--state states (concat name "-sidekiq"))
                        (homeroom-stack--workers states name)
-                       (format "%s/%s" (funcall get "RAILS_PORT") (funcall get "FRONTEND_PORT"))
+                       (homeroom-stack--ports states name)
                        (funcall get "API_DIR")
                        (funcall get "FRONTEND_DIR")))))
      (homeroom-stack-names))))
