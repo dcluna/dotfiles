@@ -238,6 +238,7 @@ in
     ".opencode.json".source = ../opencode/opencode.json;
     ".config/rubocop/config.yml".source = mkSymlink "rubocop/config.yml";
     ".sqlfluff".source = mkSymlink ".sqlfluff";
+    ".config/jj/conf.d/revset-aliases.toml".source = mkSymlink "jj/revset-aliases.toml";
     # ".claude-code-router/config.json".source = ./claudecode/router.json;
 
     # ".tmux/plugins/tpm" = {
