@@ -112,7 +112,7 @@ reset what it sets."
 (defun homeroom-stack--current ()
   "Stack to act on: the open menu's, the list row's, or read one."
   (or (transient-scope '(homeroom-stack-dispatch homeroom-stack-start homeroom-stack-stop
-                         homeroom-stack-e2e))
+                         homeroom-stack-e2e homeroom-stack-console))
       (and (derived-mode-p 'homeroom-stack-list-mode) (tabulated-list-get-id))
       (completing-read "Stack: " (homeroom-stack-names) nil t nil nil
                        (homeroom-stack--at-directory))))
@@ -216,6 +216,7 @@ they differ (start.sh --reuse-ports runs on 3000/8080)."
   "s" #'homeroom-stack-start
   "k" #'homeroom-stack-stop
   "t" #'homeroom-stack-e2e
+  "C" #'homeroom-stack-console
   "c" #'homeroom-stack-visit-config
   "l" #'homeroom-stack-visit-log
   "RET" #'homeroom-stack-visit-api
@@ -497,6 +498,60 @@ The stack must be running with --e2e or --workers."
   (interactive (list (homeroom-stack--current)))
   (transient-setup 'homeroom-stack-e2e nil nil :scope name))
 
+;;; Console
+
+(defun homeroom-stack--console-argv (name tty prefix args &optional command)
+  "Argv running COMMAND (default rails console) in stack NAME's API dir.
+Sets the env start.sh gives Rails (REDIS_URL, HOST, ...), then lets the
+stack's .envrc override it under USE_DIRENV, then PREFIX overrides both."
+  (let* ((get (lambda (key) (homeroom-stack--get name key)))
+         (rails (homeroom-stack--live-port name "rails" "RAILS_PORT"))
+         (frontend (homeroom-stack--live-port name "frontend" "FRONTEND_PORT"))
+         (api (concat "/vagrant/" (funcall get "API_DIR"))))
+    (funcall homeroom-stack-command-function tty
+             (concat "export PATH=\"$HOME/.rbenv/shims:$HOME/.rbenv/bin:$PATH\"; cd "
+                     (shell-quote-argument api) " && "
+                     (mapconcat
+                      #'shell-quote-argument
+                      (append
+                       (list "env"
+                             (format "REDIS_URL=redis://localhost:6379/%s" (funcall get "REDIS_DB"))
+                             (concat "BUNDLE_GEMFILE=" api "/Gemfile")
+                             "DISABLE_SPRING=1"
+                             (concat "HOST=http://localhost:" frontend)
+                             (concat "API_HOST=http://localhost:" rails)
+                             (concat "CLIENT_PORT=" frontend))
+                       (and (member "--e2e" args) '("E2E_TESTING=ON"))
+                       (and (equal (funcall get "USE_DIRENV") "true") '("direnv" "exec" "."))
+                       prefix
+                       (or command
+                           (append '("bundle" "exec" "rails" "console")
+                                   (and (member "--sandbox" args) '("--sandbox")))))
+                      " ")))))
+
+(defun homeroom-stack--do-console (args)
+  "Open a Rails console on the menu's stack with ARGS; remember them."
+  (interactive (list (transient-args 'homeroom-stack-console)))
+  (let* ((name (transient-scope 'homeroom-stack-console))
+         (prefix (homeroom-stack--env-prefix (concat name ".console") args)))
+    (homeroom-stack--save-args 'homeroom-stack-console name args)
+    (homeroom-stack--run (format "*stack-console: %s*" name)
+                         (lambda (tty) (homeroom-stack--console-argv name tty prefix args))
+                         t)))
+
+;;;###autoload (autoload 'homeroom-stack-console "homeroom-stack" nil t)
+(transient-define-prefix homeroom-stack-console (name)
+  "Open a Rails console with the env start.sh gives the stack's Rails."
+  :init-value #'homeroom-stack--init-saved-args
+  [:description (lambda () (format "rails console %s" (transient-scope)))
+   ["Console"
+    ("-s" "Sandbox (roll back on exit)" "--sandbox")
+    ("-e" "E2E mode (E2E_TESTING=ON)" "--e2e")]
+   homeroom-stack--env-group]
+  [("C" "Console" homeroom-stack--do-console)]
+  (interactive (list (homeroom-stack--current)))
+  (transient-setup 'homeroom-stack-console nil nil :scope name))
+
 ;;; Stop
 
 (defun homeroom-stack--stop (service)
@@ -587,6 +642,7 @@ The stack must be running with --e2e or --workers."
     ("s" "Start..." homeroom-stack-start)
     ("k" "Stop..." homeroom-stack-stop)
     ("t" "E2E tests..." homeroom-stack-e2e)
+    ("C" "Rails console..." homeroom-stack-console)
     ("L" "List all stacks" homeroom-stack-list)]
    ["Visit"
     ("c" "Config .env" homeroom-stack-visit-config)
