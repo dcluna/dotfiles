@@ -217,6 +217,7 @@ they differ (start.sh --reuse-ports runs on 3000/8080)."
   "k" #'homeroom-stack-stop
   "t" #'homeroom-stack-e2e
   "C" #'homeroom-stack-console
+  "N" #'homeroom-stack-new
   "c" #'homeroom-stack-visit-config
   "l" #'homeroom-stack-visit-log
   "RET" #'homeroom-stack-visit-api
@@ -354,7 +355,7 @@ file < --env."
               (cond ((string-prefix-p "--load-test-key=" arg) nil)
                     ((string-match-p homeroom-stack--env-arg-re arg) nil)
                     ((equal arg "--load-testing") (if key (list arg key) (list arg)))
-                    ((string-match "\\`\\(--[a-z-]+\\)=\\(.*\\)\\'" arg)
+                    ((string-match "\\`\\(--[a-z0-9-]+\\)=\\(.*\\)\\'" arg)
                      (list (match-string 1 arg) (match-string 2 arg)))
                     (t (list arg))))
             args)))
@@ -575,6 +576,46 @@ stack's .envrc override it under USE_DIRENV, then PREFIX overrides both."
   (interactive (list (homeroom-stack--current)))
   (transient-setup 'homeroom-stack-stop nil nil :scope name))
 
+;;; New stack
+
+(defun homeroom-stack--checkouts (repo)
+  "Checkouts of REPO in `homeroom-stack-root'.
+REPO itself, REPO-* and REPO_*, when they hold a .git or .jj."
+  (seq-filter (lambda (dir)
+                (seq-some (lambda (vcs)
+                            (file-exists-p (file-name-concat homeroom-stack-root dir vcs)))
+                          '(".git" ".jj")))
+              (directory-files homeroom-stack-root nil
+                               (format "\\`%s\\([-_].*\\)?\\'" repo))))
+
+(defun homeroom-stack--read-checkout (repo prompt initial-input history)
+  (completing-read prompt (homeroom-stack--checkouts repo) nil t initial-input history))
+
+(defun homeroom-stack--do-new (args)
+  "Run new-stack.sh with the checkouts in transient ARGS under a name read here."
+  (interactive (list (transient-args 'homeroom-stack-new)))
+  (let* ((api (or (transient-arg-value "--api=" args) (user-error "Pick an API checkout")))
+         (_ (or (transient-arg-value "--frontend=" args) (user-error "Pick a frontend checkout")))
+         (name (read-string "Stack name: "
+                            (replace-regexp-in-string "\\`api\\([-_]\\|\\'\\)" "" api))))
+    (when (member name (homeroom-stack-names))
+      (user-error "Stack %s already exists" name))
+    (homeroom-stack--run (format "*stack-new: %s*" name)
+                         (lambda (tty)
+                           (apply #'homeroom-stack--script-argv tty nil "new-stack.sh" name
+                                  (homeroom-stack--start-flags args))))))
+
+;;;###autoload (autoload 'homeroom-stack-new "homeroom-stack" nil t)
+(transient-define-prefix homeroom-stack-new ()
+  "Make a stack from checkouts that already exist, with new-stack.sh."
+  ["new-stack.sh: checkouts in vagrant-devenv"
+   ("-a" "API" "--api=" :reader (lambda (&rest r) (apply #'homeroom-stack--read-checkout "api" r)))
+   ("-f" "Frontend" "--frontend="
+    :reader (lambda (&rest r) (apply #'homeroom-stack--read-checkout "frontend" r)))
+   ("-e" "E2E (its .envrc gets this stack's ports)" "--e2e="
+    :reader (lambda (&rest r) (apply #'homeroom-stack--read-checkout "e2e" r)))]
+  [("n" "Create" homeroom-stack--do-new)])
+
 ;;; Visiting
 
 ;;;###autoload
@@ -643,7 +684,8 @@ stack's .envrc override it under USE_DIRENV, then PREFIX overrides both."
     ("k" "Stop..." homeroom-stack-stop)
     ("t" "E2E tests..." homeroom-stack-e2e)
     ("C" "Rails console..." homeroom-stack-console)
-    ("L" "List all stacks" homeroom-stack-list)]
+    ("L" "List all stacks" homeroom-stack-list)
+    ("N" "New stack..." homeroom-stack-new)]
    ["Visit"
     ("c" "Config .env" homeroom-stack-visit-config)
     ("l" "Log" homeroom-stack-visit-log)
