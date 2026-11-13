@@ -560,15 +560,22 @@ The stack must be running with --e2e or --workers."
   (interactive (list (homeroom-stack--current)))
   (homeroom-stack--visit-dir name "E2E_DIR"))
 
+(defun homeroom-stack--live-port (name service key)
+  "Port SERVICE of stack NAME listens on, else config KEY's port."
+  (or (cadr (gethash (concat name "-" service) (homeroom-stack--pid-states)))
+      (homeroom-stack--get name key)))
+
 (defun homeroom-stack-browse-frontend (name)
   "Open stack NAME's frontend in a browser."
   (interactive (list (homeroom-stack--current)))
-  (browse-url (format "http://localhost:%s" (homeroom-stack--get name "FRONTEND_PORT"))))
+  (browse-url (format "http://localhost:%s"
+                      (homeroom-stack--live-port name "frontend" "FRONTEND_PORT"))))
 
 (defun homeroom-stack-browse-api (name)
   "Open stack NAME's Rails server in a browser."
   (interactive (list (homeroom-stack--current)))
-  (browse-url (format "http://localhost:%s" (homeroom-stack--get name "RAILS_PORT"))))
+  (browse-url (format "http://localhost:%s"
+                      (homeroom-stack--live-port name "rails" "RAILS_PORT"))))
 
 ;;; Dispatch
 
