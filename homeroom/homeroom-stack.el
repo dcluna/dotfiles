@@ -218,6 +218,7 @@ they differ (start.sh --reuse-ports runs on 3000/8080)."
   "t" #'homeroom-stack-e2e
   "C" #'homeroom-stack-console
   "N" #'homeroom-stack-new
+  "D" #'homeroom-stack-forget
   "c" #'homeroom-stack-visit-config
   "l" #'homeroom-stack-visit-log
   "RET" #'homeroom-stack-visit-api
@@ -616,6 +617,14 @@ REPO itself, REPO-* and REPO_*, when they hold a .git or .jj."
     :reader (lambda (&rest r) (apply #'homeroom-stack--read-checkout "e2e" r)))]
   [("n" "Create" homeroom-stack--do-new)])
 
+(defun homeroom-stack-forget (name)
+  "Remove stack NAME with forget-stack.sh; its checkouts and databases stay."
+  (interactive (list (homeroom-stack--current)))
+  (unless (yes-or-no-p (format "Stop %s and delete its config, PIDs and logs? " name))
+    (user-error "Aborted"))
+  (homeroom-stack--run (format "*stack-forget: %s*" name)
+                       (lambda (tty) (homeroom-stack--script-argv tty nil "forget-stack.sh" name))))
+
 ;;; Visiting
 
 ;;;###autoload
@@ -685,7 +694,8 @@ REPO itself, REPO-* and REPO_*, when they hold a .git or .jj."
     ("t" "E2E tests..." homeroom-stack-e2e)
     ("C" "Rails console..." homeroom-stack-console)
     ("L" "List all stacks" homeroom-stack-list)
-    ("N" "New stack..." homeroom-stack-new)]
+    ("N" "New stack..." homeroom-stack-new)
+    ("D" "Remove stack (keep checkouts)" homeroom-stack-forget)]
    ["Visit"
     ("c" "Config .env" homeroom-stack-visit-config)
     ("l" "Log" homeroom-stack-visit-log)
