@@ -112,7 +112,7 @@ reset what it sets."
 (defun homeroom-stack--current ()
   "Stack to act on: the open menu's, the list row's, or read one."
   (or (transient-scope '(homeroom-stack-dispatch homeroom-stack-start homeroom-stack-stop
-                         homeroom-stack-e2e homeroom-stack-console))
+                         homeroom-stack-e2e homeroom-stack-console homeroom-stack-majutsu))
       (and (derived-mode-p 'homeroom-stack-list-mode) (tabulated-list-get-id))
       (completing-read "Stack: " (homeroom-stack-names) nil t nil nil
                        (homeroom-stack--at-directory))))
@@ -217,6 +217,7 @@ they differ (start.sh --reuse-ports runs on 3000/8080)."
   "k" #'homeroom-stack-stop
   "t" #'homeroom-stack-e2e
   "C" #'homeroom-stack-console
+  "j" #'homeroom-stack-majutsu
   "N" #'homeroom-stack-new
   "D" #'homeroom-stack-forget
   "c" #'homeroom-stack-visit-config
@@ -665,6 +666,60 @@ REPO itself, REPO-* and REPO_*, when they hold a .git or .jj."
   (interactive (list (homeroom-stack--current)))
   (homeroom-stack--visit-dir name "E2E_DIR"))
 
+(declare-function majutsu-log "majutsu-log")
+(declare-function majutsu-toplevel "majutsu-jj")
+
+(defconst homeroom-stack--majutsu-dirs
+  '(("--api" . "API_DIR") ("--frontend" . "FRONTEND_DIR") ("--e2e" . "E2E_DIR"))
+  "Switches of `homeroom-stack-majutsu' and the config key of their folder.")
+
+(defun homeroom-stack--init-majutsu-args (obj)
+  "Last folders picked for OBJ's stack, else all of them."
+  (oset obj value (or (homeroom-stack--saved-args (oref obj command) (oref obj scope))
+                      (mapcar #'car homeroom-stack--majutsu-dirs))))
+
+(defun homeroom-stack--do-majutsu (args)
+  "Open a majutsu log for each stack folder picked in ARGS, side by side."
+  (interactive (list (transient-args 'homeroom-stack-majutsu)))
+  (require 'majutsu)
+  (let* ((name (transient-scope 'homeroom-stack-majutsu))
+         (dirs (delq nil (mapcar (lambda (switch)
+                                   (when-let* ((dir (homeroom-stack--get
+                                                     name (cdr (assoc switch homeroom-stack--majutsu-dirs)))))
+                                     (expand-file-name dir homeroom-stack-root)))
+                                 args)))
+         ;; majutsu-log offers `jj git init' outside a jj repo; skip those instead
+         (jj-dirs (seq-filter (lambda (dir) (file-directory-p (expand-file-name ".jj" dir))) dirs))
+         (buffers (mapcar (lambda (dir)
+                            (save-window-excursion
+                              (majutsu-log (file-name-as-directory dir))
+                              (window-buffer)))
+                          jj-dirs)))
+    (homeroom-stack--save-args 'homeroom-stack-majutsu name args)
+    (when-let* ((skipped (seq-difference dirs jj-dirs)))
+      (message "Not jj workspaces, skipped: %s"
+               (mapconcat #'file-name-nondirectory skipped ", ")))
+    (when buffers
+      (delete-other-windows)
+      (switch-to-buffer (car buffers))
+      (let ((window (selected-window)))
+        (dolist (buffer (cdr buffers))
+          (setq window (split-window window nil 'right))
+          (set-window-buffer window buffer)))
+      (balance-windows))))
+
+;;;###autoload (autoload 'homeroom-stack-majutsu "homeroom-stack" nil t)
+(transient-define-prefix homeroom-stack-majutsu (name)
+  "Open majutsu logs for some or all of a stack's folders, side by side."
+  :init-value #'homeroom-stack--init-majutsu-args
+  [:description (lambda () (format "majutsu %s" (transient-scope)))
+   ("-a" "API" "--api")
+   ("-f" "Frontend" "--frontend")
+   ("-e" "E2E" "--e2e")]
+  [("j" "Open logs" homeroom-stack--do-majutsu)]
+  (interactive (list (homeroom-stack--current)))
+  (transient-setup 'homeroom-stack-majutsu nil nil :scope name))
+
 (defun homeroom-stack--live-port (name service key)
   "Port SERVICE of stack NAME listens on, else config KEY's port."
   (or (cadr (gethash (concat name "-" service) (homeroom-stack--pid-states)))
@@ -701,7 +756,8 @@ REPO itself, REPO-* and REPO_*, when they hold a .git or .jj."
     ("l" "Log" homeroom-stack-visit-log)
     ("a" "API dir" homeroom-stack-visit-api)
     ("f" "Frontend dir" homeroom-stack-visit-frontend)
-    ("e" "E2E dir" homeroom-stack-visit-e2e)]
+    ("e" "E2E dir" homeroom-stack-visit-e2e)
+    ("j" "Majutsu logs..." homeroom-stack-majutsu)]
    ["Browse"
     ("b" "Frontend" homeroom-stack-browse-frontend)
     ("B" "API" homeroom-stack-browse-api)]]
