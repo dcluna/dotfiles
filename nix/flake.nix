@@ -9,8 +9,8 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nixpkgs-tmux35a.url = "github:NixOS/nixpkgs/5b5b46259bef947314345ab3f702c56b7788cab8"; # NOTE: found via https://lazamar.co.uk/nix-versions/?channel=nixpkgs-25.05-darwin&package=tmux
-    # jj >= 0.46.0; bumping main nixpkgs past 2026-10-01 breaks redis on darwin.
-    nixpkgs-jj.url = "github:NixOS/nixpkgs/31ecbaca1bdefa45dffc409f0250bd8039ea0010";
+    # jj >= 0.47.0 (majutsu requirement); bumping main nixpkgs past 2026-10-01 breaks redis on darwin.
+    nixpkgs-jj.url = "github:NixOS/nixpkgs/1c872b8c508bbbfebc1b0b74777ff391ce0a574c";
     # Newer revisions currently fail to compile their pulp dependency on aarch64-darwin.
     jscpd.url = "github:kucherenko/jscpd/8d87895be0ba97f998dd907e15468349f011cdac";
   };
