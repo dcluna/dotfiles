@@ -112,7 +112,8 @@ reset what it sets."
 (defun homeroom-stack--current ()
   "Stack to act on: the open menu's, the list row's, or read one."
   (or (transient-scope '(homeroom-stack-dispatch homeroom-stack-start homeroom-stack-stop
-                         homeroom-stack-e2e homeroom-stack-console homeroom-stack-majutsu))
+                         homeroom-stack-e2e homeroom-stack-console homeroom-stack-majutsu
+                         homeroom-stack-shell))
       (and (derived-mode-p 'homeroom-stack-list-mode) (tabulated-list-get-id))
       (completing-read "Stack: " (homeroom-stack-names) nil t nil nil
                        (homeroom-stack--at-directory))))
@@ -218,6 +219,7 @@ they differ (start.sh --reuse-ports runs on 3000/8080)."
   "t" #'homeroom-stack-e2e
   "C" #'homeroom-stack-console
   "j" #'homeroom-stack-majutsu
+  "T" #'homeroom-stack-shell
   "N" #'homeroom-stack-new
   "D" #'homeroom-stack-forget
   "c" #'homeroom-stack-visit-config
@@ -720,6 +722,41 @@ REPO itself, REPO-* and REPO_*, when they hold a .git or .jj."
   (interactive (list (homeroom-stack--current)))
   (transient-setup 'homeroom-stack-majutsu nil nil :scope name))
 
+;;; Shell
+
+(defun homeroom-stack--shell (key)
+  "Open a terminal in the VM, in KEY's folder of the menu's stack.
+Reuses a live one; uses vterm unless `homeroom-stack-runner' is ghostel."
+  (let* ((name (transient-scope 'homeroom-stack-shell))
+         (dir (or (homeroom-stack--get name key) (user-error "%s has no %s" name key)))
+         (bufname (format "*stack-shell: %s/%s*" name dir))
+         (homeroom-stack-runner (if (eq homeroom-stack-runner 'ghostel) 'ghostel 'vterm)))
+    (if (process-live-p (get-buffer-process bufname))
+        (pop-to-buffer bufname)
+      (homeroom-stack--run bufname
+                           (lambda (tty)
+                             (funcall homeroom-stack-command-function tty
+                                      (concat "cd " (shell-quote-argument (concat "/vagrant/" dir))
+                                              " && exec bash -l")))
+                           t))))
+
+(transient-define-suffix homeroom-stack--shell-api ()
+  "Terminal in the stack's API folder." (interactive) (homeroom-stack--shell "API_DIR"))
+(transient-define-suffix homeroom-stack--shell-frontend ()
+  "Terminal in the stack's frontend folder." (interactive) (homeroom-stack--shell "FRONTEND_DIR"))
+(transient-define-suffix homeroom-stack--shell-e2e ()
+  "Terminal in the stack's e2e folder." (interactive) (homeroom-stack--shell "E2E_DIR"))
+
+;;;###autoload (autoload 'homeroom-stack-shell "homeroom-stack" nil t)
+(transient-define-prefix homeroom-stack-shell (name)
+  "Open a terminal in the VM in one of a stack's folders."
+  [:description (lambda () (format "VM shell %s" (transient-scope)))
+   ("a" "API" homeroom-stack--shell-api)
+   ("f" "Frontend" homeroom-stack--shell-frontend)
+   ("e" "E2E" homeroom-stack--shell-e2e)]
+  (interactive (list (homeroom-stack--current)))
+  (transient-setup 'homeroom-stack-shell nil nil :scope name))
+
 (defun homeroom-stack--live-port (name service key)
   "Port SERVICE of stack NAME listens on, else config KEY's port."
   (or (cadr (gethash (concat name "-" service) (homeroom-stack--pid-states)))
@@ -748,6 +785,7 @@ REPO itself, REPO-* and REPO_*, when they hold a .git or .jj."
     ("k" "Stop..." homeroom-stack-stop)
     ("t" "E2E tests..." homeroom-stack-e2e)
     ("C" "Rails console..." homeroom-stack-console)
+    ("T" "VM shell..." homeroom-stack-shell)
     ("L" "List all stacks" homeroom-stack-list)
     ("N" "New stack..." homeroom-stack-new)
     ("D" "Remove stack (keep checkouts)" homeroom-stack-forget)]
