@@ -2,3 +2,5 @@
 
 [revset-aliases]
 "own(x)" = "(::x- & bookmarks())..x"
+"ahead(x)" = "ahead(x, origin)"
+"ahead(x, r)" = "remote_bookmarks(exact:x, exact:r)..bookmarks(exact:x)"
