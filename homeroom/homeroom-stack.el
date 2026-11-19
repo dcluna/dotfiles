@@ -710,6 +710,23 @@ REPO itself, REPO-* and REPO_*, when they hold a .git or .jj."
           (set-window-buffer window buffer)))
       (balance-windows))))
 
+(defun homeroom-stack--do-jj-init (args)
+  "Run `jj git init --git-repo .' in each folder picked in ARGS that has no .jj."
+  (interactive (list (transient-args 'homeroom-stack-majutsu)))
+  (let ((name (transient-scope 'homeroom-stack-majutsu))
+        results)
+    (dolist (switch args)
+      (when-let* ((dir (homeroom-stack--get name (cdr (assoc switch homeroom-stack--majutsu-dirs))))
+                  (path (expand-file-name dir homeroom-stack-root))
+                  ((not (file-directory-p (expand-file-name ".jj" path)))))
+        (let ((default-directory (file-name-as-directory path)))
+          (push (format "%s: %s" dir (if (zerop (call-process "jj" nil nil nil
+                                                              "git" "init" "--git-repo" "."))
+                                         "initialized" "failed"))
+                results))))
+    (message "%s" (if results (string-join (nreverse results) ", ")
+                    "Every picked folder already has .jj"))))
+
 ;;;###autoload (autoload 'homeroom-stack-majutsu "homeroom-stack" nil t)
 (transient-define-prefix homeroom-stack-majutsu (name)
   "Open majutsu logs for some or all of a stack's folders, side by side."
@@ -718,7 +735,9 @@ REPO itself, REPO-* and REPO_*, when they hold a .git or .jj."
    ("-a" "API" "--api")
    ("-f" "Frontend" "--frontend")
    ("-e" "E2E" "--e2e")]
-  [("j" "Open logs" homeroom-stack--do-majutsu)]
+  [("j" "Open logs" homeroom-stack--do-majutsu)
+   ;; hidden at the default level; C-x l raises it
+   ("I" "jj git init --git-repo . (folders without .jj)" homeroom-stack--do-jj-init :level 5)]
   (interactive (list (homeroom-stack--current)))
   (transient-setup 'homeroom-stack-majutsu nil nil :scope name))
 
