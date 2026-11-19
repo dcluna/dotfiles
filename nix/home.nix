@@ -239,6 +239,7 @@ in
     ".config/rubocop/config.yml".source = mkSymlink "rubocop/config.yml";
     ".sqlfluff".source = mkSymlink ".sqlfluff";
     ".config/jj/conf.d/revset-aliases.toml".source = mkSymlink "jj/revset-aliases.toml";
+    ".config/jj/conf.d/signing.toml".source = mkSymlink "jj/signing.toml";
     # ".claude-code-router/config.json".source = ./claudecode/router.json;
 
     # ".tmux/plugins/tpm" = {
