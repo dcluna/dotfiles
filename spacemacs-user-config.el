@@ -1279,6 +1279,52 @@ strip non-alphanumeric-non-hyphen chars, collapse consecutive hyphens."
 
 (defun dcl/claude-query-log--engine-for-product (product)
   "Map a `sql-product' symbol to an org-babel :engine string."
+(defun dcl/parse-pg-service-file (&optional file)
+  "Parse the libpq service FILE (default ~/.pg_service.conf).
+Returns an alist of (SERVICE-NAME . ((KEY . VALUE) ...))."
+  (with-temp-buffer
+    (insert-file-contents (expand-file-name (or file "~/.pg_service.conf")))
+    (let (services)
+      (dolist (line (split-string (buffer-string) "\n"))
+        (setq line (string-trim line))
+        (cond ((string-match "\\`\\[\\(.+\\)\\]\\'" line)
+               (push (list (match-string 1 line)) services))
+              ((and services
+                    (string-match "\\`\\([^#;=]+?\\)\\s-*=\\s-*\\(.*\\)\\'" line))
+               (nconc (car services)
+                      (list (cons (match-string 1 line) (match-string 2 line)))))))
+      (nreverse services))))
+
+(defun dcl/add-sql-connections-from-pg-service (&optional services file)
+  "Add the services in the libpq service FILE to `sql-connection-alist'.
+SERVICES is a list of service names to add; nil adds all of them.
+Each connection uses \"service=NAME\" as its database, so psql reads
+the host, port and sslmode from FILE.  The password comes from
+auth-source (~/.authinfo.gpg), matched on the service's host and user."
+  (dolist (service (dcl/parse-pg-service-file file))
+    (let-alist (mapcar (lambda (kv) (cons (intern (car kv)) (cdr kv)))
+                       (cdr service))
+      (when (or (null services) (member (car service) services))
+        (setq sql-connection-alist
+              (cons `(,(car service)
+                      (sql-product 'postgres)
+                      (sql-user ,(or .user ""))
+                      (sql-password ,(or (auth-source-pick-first-password
+                                          :host .host :user .user)
+                                         ""))
+                      (sql-server ,(or .host ""))
+                      (sql-port ,(if .port (string-to-number .port) 0))
+                      (sql-database ,(concat "service=" (car service))))
+                    (assoc-delete-all (car service) sql-connection-alist)))))))
+
+(define-advice sql-comint-postgres (:around (orig &rest args) dcl/pgpassword)
+  "Pass `sql-password' to psql as PGPASSWORD.  sql.el ignores it for Postgres."
+  (let ((process-environment
+         (if (and (stringp sql-password) (not (string-empty-p sql-password)))
+             (cons (concat "PGPASSWORD=" sql-password) process-environment)
+           process-environment)))
+    (apply orig args)))
+
   (or (cdr (assq product dcl/claude-query-log-engine-alist))
       (symbol-name product)))
 
