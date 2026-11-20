@@ -12,7 +12,7 @@ When you write or execute a SQL query, log it to an org-babel-compatible org fil
 The user's Emacs must be running with `emacsclient` available. The following elisp functions must be loaded (defined in the Claude Query Log section of `spacemacs.org`, tangled to `spacemacs-user-config.el`):
 
 - `dcl/claude-query-log-enabled` — defvar, check before logging
-- `dcl/claude-query-log-setup` — interactive setup (prompts user)
+- `dcl/claude-query-log-setup TOPIC CONNECTION` — creates the log file, returns its path. Never prompts when called with arguments.
 - `dcl/claude-query-log-current` — returns cached session config
 - `dcl/claude-query-log-append` — appends a query block
 - `dcl/claude-query-log-append-with-results` — appends a query block with results
@@ -20,6 +20,10 @@ The user's Emacs must be running with `emacsclient` available. The following eli
 ## When to trigger
 
 Any time you write a SQL query in conversation — whether or not you execute it.
+
+## Goal: never block on the user
+
+Never ask the user for a topic, file name, or connection — not in chat, not in Emacs. Pick them yourself and tell the user what you picked.
 
 ## Flow
 
@@ -31,11 +35,21 @@ Any time you write a SQL query in conversation — whether or not you execute it
    ```
    If this returns `nil`, skip logging silently for the rest of the conversation.
 
-2. If enabled, call setup immediately — do NOT ask the user in chat first:
+2. Pick a **topic**: a short title (3–6 words) for what this conversation is investigating, e.g. `Waitlisted Students Without Site`. The file becomes `~/Projects/YYYY-MM-DD-<slugified-topic>.org`.
+
+3. Pick a **connection** from the service names in `~/.pg_service.conf` (section headers only — never read the rest of the file):
    ```bash
-   emacsclient --eval '(dcl/claude-query-log-setup)'
+   rg -o '^\[(.+)\]' -r '$1' ~/.pg_service.conf
    ```
-   This prompts the user in Emacs for a topic and connection. If it returns a file path, setup succeeded. If the user cancels in Emacs (C-g), treat that as "no" for this query and retry on the next query.
+   Choose by what the query targets: a database the user named, the environment the conversation is about (production data → a follower/read-only replica, staging → a staging service, local work → a local one). Prefer read-only services. If nothing points anywhere, use the first read-only production follower.
+
+4. Call setup:
+   ```bash
+   emacsclient --eval '(dcl/claude-query-log-setup "Waitlisted Students Without Site" "follower")'
+   ```
+   It returns the file path. **Tell the user right away**, in one line: `Logging queries to <path> (connection: <name>)`.
+
+   If it errors with `Unknown SQL connection`, pick another service from the list and retry once. On any other error, write the query in conversation without logging and retry setup on the next query.
 
 ### Every query (after setup succeeds)
 
@@ -60,9 +74,11 @@ Any time you write a SQL query in conversation — whether or not you execute it
    emacsclient --eval '(dcl/claude-query-log-append-with-results "query_name" "Description." "/tmp/claude-query-query_name.sql" "/tmp/claude-query-query_name-results.org")'
    ```
 
-### If setup previously failed (cancelled)
+5. If append errors with `No query log session` (Emacs restarted), re-run setup with the same topic and connection — it reuses the existing file — then append again.
 
-Say "Let me try setting up the query log again" and retry `dcl/claude-query-log-setup`. If it fails again, write the query in conversation without logging and retry next time.
+### Switching databases
+
+If a later query targets a different database, call setup again with the same topic and the new connection. Same file, new connection for the blocks that follow. Tell the user the connection changed.
 
 ## Arguments
 
@@ -119,6 +135,5 @@ SELECT count(*) AS overlap FROM ...;
 ## Important
 
 - **Never read connection credentials.** You only need connection names, not passwords or hostnames.
-- **Do not prompt repeatedly.** Ask about logging once per conversation. After setup, log silently.
-- **Retry on cancel.** A cancelled Emacs prompt is assumed accidental. Retry on the next query.
+- **Never prompt.** Pick topic and connection yourself. The only message to the user is the one-line file path report after setup.
 - **The only way to disable logging** is `(setq dcl/claude-query-log-enabled nil)`.
