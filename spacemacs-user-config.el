@@ -1328,18 +1328,23 @@ auth-source (~/.authinfo.gpg), matched on the service's host and user."
   (or (cdr (assq product dcl/claude-query-log-engine-alist))
       (symbol-name product)))
 
-(defun dcl/claude-query-log-setup ()
-  "Set up a new query log file.  Prompts for topic and SQL connection.
+(defun dcl/claude-query-log-setup (topic conn-name)
+  "Set up a query log file for TOPIC, run against connection CONN-NAME.
+Prompts for both only when called interactively, so Claude can call it
+through emacsclient without blocking on the minibuffer.  CONN-NAME is
+added from ~/.pg_service.conf when it is not in `sql-connection-alist'.
 Returns the file path as a string.  Caches config in
 `dcl/claude-query-log--current-session'."
-  (interactive)
-  (when (null sql-connection-alist)
-    (error "sql-connection-alist is empty — configure connections first"))
-  (let* ((topic (read-string "Query log topic: "))
-         (conn-name (completing-read "SQL connection: "
-                                     (mapcar #'car sql-connection-alist)
-                                     nil t))
-         (conn-entry (cdr (assoc-string conn-name sql-connection-alist t)))
+  (interactive
+   (list (read-string "Query log topic: ")
+         (completing-read "SQL connection: "
+                          (mapcar #'car sql-connection-alist)
+                          nil t)))
+  (unless (assoc-string conn-name sql-connection-alist t)
+    (dcl/add-sql-connections-from-pg-service (list conn-name)))
+  (unless (assoc-string conn-name sql-connection-alist t)
+    (user-error "Unknown SQL connection: %s" conn-name))
+  (let* ((conn-entry (cdr (assoc-string conn-name sql-connection-alist t)))
          (product (or (eval (cadr (assq 'sql-product conn-entry))) 'postgres))
          (engine (dcl/claude-query-log--engine-for-product product))
          (slug (dcl/claude-query-log--slugify topic))
@@ -1395,8 +1400,7 @@ QUERY-NAME is a snake_case identifier.  DESCRIPTION is a brief explanation.
 SQL-TEMP-FILE is the path to the SQL body.  Optional RESULTS-TEMP-FILE
 is the path to an org table of results."
   (let* ((session (or (dcl/claude-query-log-current)
-                      (progn (dcl/claude-query-log-setup)
-                             (dcl/claude-query-log-current))))
+                      (user-error "No query log session; call `dcl/claude-query-log-setup' first")))
          (conn (plist-get session :connection))
          (engine (plist-get session :engine))
          (sql (dcl/claude-query-log--read-temp-file sql-temp-file))
@@ -1421,8 +1425,7 @@ DESCRIPTION is a brief explanation.
 SQL-TEMP-FILE is the path to a temp file containing the SQL body.
 Returns the log file path."
   (let* ((session (or (dcl/claude-query-log-current)
-                      (progn (dcl/claude-query-log-setup)
-                             (dcl/claude-query-log-current))))
+                      (user-error "No query log session; call `dcl/claude-query-log-setup' first")))
          (file (plist-get session :file))
          (block (dcl/claude-query-log--build-block query-name description sql-temp-file)))
     (with-current-buffer (find-file-noselect file)
@@ -1435,8 +1438,7 @@ Returns the log file path."
   "Like `dcl/claude-query-log-append' but also inserts a #+RESULTS block.
 RESULTS-TEMP-FILE is the path to a temp file containing an org table."
   (let* ((session (or (dcl/claude-query-log-current)
-                      (progn (dcl/claude-query-log-setup)
-                             (dcl/claude-query-log-current))))
+                      (user-error "No query log session; call `dcl/claude-query-log-setup' first")))
          (file (plist-get session :file))
          (block (dcl/claude-query-log--build-block query-name description sql-temp-file results-temp-file)))
     (with-current-buffer (find-file-noselect file)
