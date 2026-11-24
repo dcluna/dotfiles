@@ -210,8 +210,49 @@ they differ (start.sh --reuse-ports runs on 3000/8080)."
 (defun homeroom-stack--slot< (a b)
   (< (string-to-number (aref (cadr a) 1)) (string-to-number (aref (cadr b) 1))))
 
+(defvar-local homeroom-stack--expanded nil
+  "Stacks whose details show under their row.")
+
+(defun homeroom-stack--details (name)
+  "Lines describing stack NAME's checkouts.
+A checkout setup.sh would not have picked (<repo>-NAME) shows in
+`warning'; one that is not on disk shows in `error'."
+  (mapconcat
+   (lambda (repo)
+     (let* ((dir (homeroom-stack--get name (concat (upcase repo) "_DIR")))
+            (default (concat repo "-" name)))
+       (format "    %-9s %s\n" repo
+               (cond ((null dir) (propertize "none" 'face 'shadow))
+                     ((not (file-directory-p (expand-file-name dir homeroom-stack-root)))
+                      (propertize (concat dir "  (missing)") 'face 'error))
+                     ((equal dir default) dir)
+                     (t (propertize (format "%s  (setup.sh default: %s)" dir default)
+                                    'face 'warning))))))
+   '("api" "frontend" "e2e")
+   ""))
+
+(defun homeroom-stack--print-entry (id cols)
+  "Print the row, then ID's details when it is expanded."
+  (tabulated-list-print-entry id cols)
+  (when (member id homeroom-stack--expanded)
+    ;; same properties as the row, so the stack commands work on these lines
+    (insert (propertize (homeroom-stack--details id)
+                        'tabulated-list-id id 'tabulated-list-entry cols))))
+
+(defun homeroom-stack-toggle-details ()
+  "Show or hide the details of the stack at point."
+  (interactive)
+  (let ((id (or (tabulated-list-get-id) (user-error "No stack here"))))
+    (setq homeroom-stack--expanded
+          (if (member id homeroom-stack--expanded)
+              (delete id homeroom-stack--expanded)
+            (cons id homeroom-stack--expanded)))
+    ;; reprint from the entries already fetched; no VM call
+    (tabulated-list-print t)))
+
 (defvar-keymap homeroom-stack-list-mode-map
   :parent tabulated-list-mode-map
+  "TAB" #'homeroom-stack-toggle-details
   "?" #'homeroom-stack-dispatch
   "h" #'homeroom-stack-dispatch
   "s" #'homeroom-stack-start
@@ -255,7 +296,8 @@ Fixed widths let long stack names and dirs run into the next column."
 (define-derived-mode homeroom-stack-list-mode tabulated-list-mode "Stacks"
   "Stacks in vagrant-devenv/worktrees/configs.
 \\{homeroom-stack-list-mode-map}"
-  (setq tabulated-list-sort-key '("Slot"))
+  (setq tabulated-list-sort-key '("Slot")
+        tabulated-list-printer #'homeroom-stack--print-entry)
   (add-hook 'tabulated-list-revert-hook
             (lambda ()
               (setq tabulated-list-entries (homeroom-stack--entries))
