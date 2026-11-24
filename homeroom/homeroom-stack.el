@@ -305,8 +305,25 @@ Fixed widths let long stack names and dirs run into the next column."
             nil t)
   (homeroom-stack--fit-format nil))
 
+;; Spacemacs: evilified state, so hjkl/gg/G// move.  The keys they shadow
+;; move to capitals (k stop → K, j majutsu → J, l log → L, h → H).
+;; Without Spacemacs, plain emacs state keeps the map as is.
 (with-eval-after-load 'evil
   (evil-set-initial-state 'homeroom-stack-list-mode 'emacs))
+(with-eval-after-load 'evil-evilified-state
+  ;; eval: the macro only exists once Spacemacs has loaded it
+  (eval '(evilified-state-evilify-map homeroom-stack-list-mode-map
+           :mode homeroom-stack-list-mode
+           :bindings
+           ;; in a terminal, evilified binds C-i (= TAB) to evil-jump-forward
+           (kbd "TAB") #'homeroom-stack-toggle-details
+           "J" #'homeroom-stack-majutsu
+           "K" #'homeroom-stack-stop
+           "L" #'homeroom-stack-visit-log
+           "H" #'homeroom-stack-dispatch
+           "N" #'homeroom-stack-new
+           "gr" #'revert-buffer)
+        t))
 
 ;;;###autoload
 (defun homeroom-stack-list ()
