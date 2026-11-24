@@ -300,27 +300,10 @@ post-checkout:
         fi
 
     copy-env-files:
+      # Worktree checkouts only. Rerun by hand: hr_wt_env_files_frontend
       tags:
         - worktree
       run: |
-        if [ ! -e "$MAIN_GIT_DIR" ]; then
-          exit 0
+        if [ "$(git rev-parse --git-dir)" != "$(git rev-parse --git-common-dir)" ]; then
+          "$DOTFILES_DIR/homeroom/scripts/worktree/hr_wt_env_files_frontend"
         fi
-
-        git_dir="$(git rev-parse --git-dir)"
-        git_common_dir="$(git rev-parse --git-common-dir)"
-
-        if [ "$git_dir" = "$git_common_dir" ]; then
-          exit 0
-        fi
-
-        cp "$MAIN_GIT_DIR/.env"* . 2>/dev/null || true
-        cp "$MAIN_GIT_DIR/.mcp"* . 2>/dev/null || true
-        if command -v direnv &>/dev/null; then
-          direnv allow
-        fi
-
-        # Generate Chrome DevTools discovery file for MCP inspector
-        mkdir -p static/.well-known
-        devtools_uuid="$(uuidgen | tr '[:upper:]' '[:lower:]')"
-        printf '{\n  "workspace": {\n    "root": "%s",\n    "uuid": "%s"\n  }\n}\n' "$PWD" "$devtools_uuid" > static/.well-known/com.chrome.devtools.json
