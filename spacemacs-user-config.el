@@ -2544,6 +2544,8 @@ _u_pdate
          (claude-code-event . my-claude-message-listener))
   :init (evil-leader/set-key "o l c" 'claude-code-transient)
   (setq claude-code-notification-function #'my-claude-notify-with-sound)
+  ;; claude-session: Org links that resume sessions; register them whenever Org loads.
+  (with-eval-after-load 'ol (require 'claude-code-org))
   :config
   (add-hook 'claude-code-process-environment-functions #'monet-start-server-function)
   (monet-mode 1)
