@@ -1059,9 +1059,16 @@ Runs on the host in a terminal: the script may ask before downloading a newer du
   "Trim the ZFS pool so the VM's disk file gives freed space back to the Mac."
   (interactive)
   (let ((branches (length (homeroom-stack--db-branches))))
-    (when (yes-or-no-p (format "A trim once hung VirtualBox and blocked every write until a hard power-off. %d branch(es) exist. Trim anyway? "
+    (when (yes-or-no-p (format "Trims hung VirtualBox twice and blocked every write; they need the VM started with DB_VM_DISCARD=on. %d branch(es) exist. Trim anyway? "
                                branches))
       (homeroom-stack--db-compile "trim" "sudo zpool trim -w tank && sudo zpool status -t tank"))))
+
+(transient-define-suffix homeroom-stack--db-trim-cancel ()
+  "Cancel a running or resumed trim.
+ZFS resumes an unfinished trim at boot; with discard off the cancel returns
+at once, while a trim stuck on VirtualBox's discards blocks it too."
+  (interactive)
+  (homeroom-stack--db-compile "trim cancel" "sudo zpool trim -c tank; sudo zpool status -t tank"))
 
 ;;;###autoload (autoload 'homeroom-stack-db "homeroom-stack" nil t)
 (transient-define-prefix homeroom-stack-db (name)
@@ -1101,11 +1108,12 @@ Runs on the host in a terminal: the script may ask before downloading a newer du
                        (homeroom-stack--db-compile "base" "sudo db-branch base show dump")))
     ("z" "Pool status" (lambda () (interactive)
                          (homeroom-stack--db-compile
-                          "pool" "sudo zpool status -t tank; sudo zfs list -t all -o name,used,refer -r tank")))
+                          "pool" "sudo zpool status -x tank; sudo zpool status -t tank; sudo zfs list -t all -o name,used,refer -r tank")))
     ("S" "Scrub (in the background)" (lambda () (interactive)
                                         (homeroom-stack--db-compile
                                          "scrub" "sudo zpool scrub tank && sudo zpool status tank")))
-    ("M" "Trim..." homeroom-stack--db-trim)]]
+    ("M" "Trim..." homeroom-stack--db-trim)
+    ("m" "Cancel trim" homeroom-stack--db-trim-cancel)]]
   (interactive (list (homeroom-stack--current)))
   (transient-setup 'homeroom-stack-db nil nil :scope name))
 
