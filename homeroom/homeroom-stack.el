@@ -986,8 +986,13 @@ It replaces .db-branch-token at the devenv root; revoke the old one after."
     (when (and (file-exists-p file)
                (not (yes-or-no-p "Replace .db-branch-token (revoke the old token after)? ")))
       (user-error "Aborted"))
-    (let ((token (string-trim (homeroom-stack--db-output
-                               (concat "sudo db-branch token create " (shell-quote-argument token-name))))))
+    ;; vagrant ssh -c runs in a terminal, so db-branch's note on stderr lands in
+    ;; the output too; the token is the one word that starts with dbb_.
+    (let* ((output (homeroom-stack--db-output
+                    (concat "sudo db-branch token create " (shell-quote-argument token-name))))
+           (token (if (string-match "dbb_[A-Za-z0-9_-]+" output)
+                      (match-string 0 output)
+                    (error "db-branch printed no token"))))
       (with-file-modes #o600
         (write-region (concat token "\n") nil file nil 'silent))
       (message "Saved token %s to %s" token-name file))))
