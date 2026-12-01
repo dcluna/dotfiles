@@ -2858,6 +2858,16 @@ _u_pdate
   ;; orgit-style org links (majutsu:, majutsu-rev:), see elisp/majutsu-org.el
   (with-eval-after-load 'org
     (require 'majutsu-org nil t)))
+(with-eval-after-load 'majutsu-workspace
+  (defun my/majutsu-workspace-open (name)
+    "Open a majutsu log buffer in the root of workspace NAME."
+    (interactive
+     (list (or (majutsu-workspace--section-name)
+               (majutsu-workspace--prompt-name "Workspace: "))))
+    (majutsu-log (majutsu-workspace--read-root name)))
+
+  (transient-append-suffix 'majutsu-workspace "v"
+    '("o" "Open in new buffer" my/majutsu-workspace-open)))
 (use-package magit-auto-detach
   :after magit)
 (use-package comment-dwim-2

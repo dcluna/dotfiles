@@ -4612,6 +4612,30 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
        (with-eval-after-load 'org
          (require 'majutsu-org nil t)))
    #+end_src
+
+*** Open a workspace in its own buffer
+
+    =majutsu-workspace-visit= (=v=) moves the current buffer to the other
+    workspace.  =o= opens that workspace's log buffer instead and leaves the
+    current buffer alone.
+
+    #+begin_src emacs-lisp
+      (with-eval-after-load 'majutsu-workspace
+        (defun my/majutsu-workspace-open (name)
+          "Open a majutsu log buffer in the root of workspace NAME."
+          (interactive
+           (list (or (majutsu-workspace--section-name)
+                     (majutsu-workspace--prompt-name "Workspace: "))))
+          (majutsu-log (majutsu-workspace--read-root name)))
+
+        (transient-append-suffix 'majutsu-workspace "v"
+          '("o" "Open in new buffer" my/majutsu-workspace-open)))
+    #+end_src
+
+    #+RESULTS:
+    | transient-suffix | :key | o | :description | Open in new buffer | :command | my/majutsu-workspace-open |
+    | transient-suffix | :key | r | :description | Root (copy)        | :command | majutsu-workspace-root    |
+
 ** Magit extensions
 *** Magit auto detach
     #+begin_src emacs-lisp
