@@ -656,37 +656,38 @@ REPO itself, REPO-* and REPO_*, when they hold a .git or .jj."
   (completing-read prompt (homeroom-stack--checkouts repo) nil t initial-input history))
 
 (defun homeroom-stack--do-new (args)
-  "Run new-stack.sh with the checkouts in transient ARGS under a name read here."
+  "Run setup.sh with the checkouts in transient ARGS under a name read here."
   (interactive (list (transient-args 'homeroom-stack-new)))
-  (let* ((api (or (transient-arg-value "--api=" args) (user-error "Pick an API checkout")))
-         (_ (or (transient-arg-value "--frontend=" args) (user-error "Pick a frontend checkout")))
+  (let* ((api (or (transient-arg-value "--api-dir=" args) (user-error "Pick an API checkout")))
+         (_ (or (transient-arg-value "--frontend-dir=" args) (user-error "Pick a frontend checkout")))
          (name (read-string "Stack name: "
                             (replace-regexp-in-string "\\`api\\([-_]\\|\\'\\)" "" api))))
     (when (member name (homeroom-stack-names))
       (user-error "Stack %s already exists" name))
     (homeroom-stack--run (format "*stack-new: %s*" name)
                          (lambda (tty)
-                           (apply #'homeroom-stack--script-argv tty nil "new-stack.sh" name
+                           (apply #'homeroom-stack--script-argv tty nil "setup.sh" "api" name
                                   (homeroom-stack--start-flags args))))))
 
 ;;;###autoload (autoload 'homeroom-stack-new "homeroom-stack" nil t)
 (transient-define-prefix homeroom-stack-new ()
-  "Make a stack from checkouts that already exist, with new-stack.sh."
-  ["new-stack.sh: checkouts in vagrant-devenv"
-   ("-a" "API" "--api=" :reader (lambda (&rest r) (apply #'homeroom-stack--read-checkout "api" r)))
-   ("-f" "Frontend" "--frontend="
+  "Make a stack from checkouts that already exist, with setup.sh --api-dir."
+  ["setup.sh: checkouts in vagrant-devenv"
+   ("-a" "API" "--api-dir=" :reader (lambda (&rest r) (apply #'homeroom-stack--read-checkout "api" r)))
+   ("-f" "Frontend" "--frontend-dir="
     :reader (lambda (&rest r) (apply #'homeroom-stack--read-checkout "frontend" r)))
-   ("-e" "E2E (its .envrc gets this stack's ports)" "--e2e="
+   ("-e" "E2E (its .envrc gets this stack's ports)" "--e2e-dir="
     :reader (lambda (&rest r) (apply #'homeroom-stack--read-checkout "e2e" r)))]
   [("n" "Create" homeroom-stack--do-new)])
 
 (defun homeroom-stack-forget (name)
-  "Remove stack NAME with forget-stack.sh; its checkouts and databases stay."
+  "Remove stack NAME with teardown.sh --keep-checkouts.
+Its checkouts and databases stay."
   (interactive (list (homeroom-stack--current)))
   (unless (yes-or-no-p (format "Stop %s and delete its config, PIDs and logs? " name))
     (user-error "Aborted"))
   (homeroom-stack--run (format "*stack-forget: %s*" name)
-                       (lambda (tty) (homeroom-stack--script-argv tty nil "forget-stack.sh" name))))
+                       (lambda (tty) (homeroom-stack--script-argv tty nil "teardown.sh" "api" name "--keep-checkouts"))))
 
 ;;; Visiting
 
