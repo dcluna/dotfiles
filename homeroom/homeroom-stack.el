@@ -113,7 +113,7 @@ reset what it sets."
   "Stack to act on: the open menu's, the list row's, or read one."
   (or (transient-scope '(homeroom-stack-dispatch homeroom-stack-start homeroom-stack-stop
                          homeroom-stack-e2e homeroom-stack-console homeroom-stack-majutsu
-                         homeroom-stack-shell))
+                         homeroom-stack-shell homeroom-stack-db))
       (and (derived-mode-p 'homeroom-stack-list-mode) (tabulated-list-get-id))
       (completing-read "Stack: " (homeroom-stack-names) nil t nil nil
                        (homeroom-stack--at-directory))))
@@ -261,6 +261,7 @@ A checkout setup.sh would not have picked (<repo>-NAME) shows in
   "C" #'homeroom-stack-console
   "j" #'homeroom-stack-majutsu
   "T" #'homeroom-stack-shell
+  "d" #'homeroom-stack-db
   "N" #'homeroom-stack-new
   "D" #'homeroom-stack-forget
   "c" #'homeroom-stack-visit-config
@@ -852,6 +853,208 @@ Reuses a live one; uses vterm unless `homeroom-stack-runner' is ghostel."
   (browse-url (format "http://localhost:%s"
                       (homeroom-stack--live-port name "rails" "RAILS_PORT"))))
 
+;;; Database branches (the db VM)
+
+;; The optional db VM (vagrant-devenv's Vagrantfile.dbbranch) runs
+;; db-branch: a base loaded from the dev dump, and a copy-on-write fork of
+;; it per api worktree.  Every worktree reaches the API with the token in
+;; .db-branch-token at the devenv root (/vagrant/.db-branch-token).
+
+(defun homeroom-stack--db-argv (cmd)
+  "Argv running shell CMD in the db VM."
+  (list "vagrant" "ssh" "db" "-c" cmd "--" "-q"))
+
+(defun homeroom-stack--db-output (cmd)
+  "Output of shell CMD in the db VM; signal an error when it fails."
+  (let ((default-directory (expand-file-name homeroom-stack-root))
+        (argv (homeroom-stack--db-argv cmd)))
+    (with-temp-buffer
+      (unless (zerop (apply #'call-process (car argv) nil t nil (cdr argv)))
+        (error "db VM: `%s' failed: %s" cmd (string-trim (buffer-string))))
+      (buffer-string))))
+
+(defun homeroom-stack--db-compile (title cmd)
+  "Run shell CMD in the db VM in the compilation buffer *stack-db: TITLE*."
+  (let ((default-directory (expand-file-name homeroom-stack-root)))
+    (compilation-start (mapconcat #'shell-quote-argument (homeroom-stack--db-argv cmd) " ")
+                       nil (lambda (_) (format "*stack-db: %s*" title)))))
+
+(defun homeroom-stack--db-branches ()
+  "Branches in the db VM, as alists."
+  (append (json-parse-string (homeroom-stack--db-output "sudo db-branch branch list -o json")
+                             :object-type 'alist)
+          nil))
+
+(defun homeroom-stack--db-read-branch (prompt)
+  (completing-read prompt (or (mapcar (lambda (b) (alist-get 'name b)) (homeroom-stack--db-branches))
+                              (user-error "The db VM has no branches"))
+                   nil t))
+
+(defun homeroom-stack--db-url-file (name)
+  "Stack NAME's tmp/db-branch.url, where its api saves its fork's URL."
+  (expand-file-name (file-name-concat (or (homeroom-stack--get name "API_DIR")
+                                          (user-error "%s has no API checkout" name))
+                                      "tmp" "db-branch.url")
+                    homeroom-stack-root))
+
+(defun homeroom-stack--db-url (name)
+  "Fork URL stack NAME's api uses, nil when it uses a local DB."
+  (let ((file (homeroom-stack--db-url-file name)))
+    (and (file-exists-p file)
+         (string-trim (with-temp-buffer (insert-file-contents file) (buffer-string))))))
+
+(defun homeroom-stack--db-fork (name)
+  "Branch whose port stack NAME's fork URL names."
+  (let* ((url (or (homeroom-stack--db-url name) (user-error "%s uses a local DB" name)))
+         (port (and (string-match ":\\([0-9]+\\)/" url) (string-to-number (match-string 1 url)))))
+    (or (alist-get 'name (seq-find (lambda (b) (eql (alist-get 'port (alist-get 'connection b)) port))
+                                   (homeroom-stack--db-branches)))
+        (user-error "No branch listens on %s; repoint the stack with bin/db-branch-url" port))))
+
+(defun homeroom-stack--db-scope ()
+  (or (transient-scope 'homeroom-stack-db) (user-error "Open this menu on a stack")))
+
+(transient-define-suffix homeroom-stack--db-prepare ()
+  "Run rails db:prepare in the stack's API dir; it forks when the VM answers."
+  (interactive)
+  (let ((name (homeroom-stack--db-scope)))
+    (homeroom-stack--run (format "*stack-db: %s db:prepare*" name)
+                         (lambda (tty)
+                           (homeroom-stack--console-argv name tty nil nil
+                                                         '("bundle" "exec" "rails" "db:prepare"))))))
+
+(transient-define-suffix homeroom-stack--db-repoint ()
+  "Point the stack's api at a fork with its bin/db-branch-url (fzf, on the host)."
+  (interactive)
+  (let* ((name (homeroom-stack--db-scope))
+         (api (expand-file-name (homeroom-stack--get name "API_DIR") homeroom-stack-root)))
+    (unless (file-executable-p (expand-file-name "bin/db-branch-url" api))
+      (user-error "%s has no bin/db-branch-url; it needs the api's db-branch-fork code" api))
+    (homeroom-stack--run (format "*stack-db: %s repoint*" name)
+                         (lambda (_tty)
+                           (list "bash" "-c" (concat "cd " (shell-quote-argument api)
+                                                     " && exec bin/db-branch-url")))
+                         t)))
+
+(transient-define-suffix homeroom-stack--db-reset ()
+  "Throw away the stack's fork's changes: back to the snapshot it came from."
+  (interactive)
+  (let ((fork (homeroom-stack--db-fork (homeroom-stack--db-scope))))
+    (when (yes-or-no-p (format "Discard every change in %s? " fork))
+      (homeroom-stack--db-compile (concat "reset " fork)
+                                  (concat "sudo db-branch branch reset " (shell-quote-argument fork))))))
+
+(transient-define-suffix homeroom-stack--db-delete-fork ()
+  "Delete the stack's fork and forget its URL; db:prepare makes a fresh one."
+  (interactive)
+  (let* ((name (homeroom-stack--db-scope))
+         (fork (homeroom-stack--db-fork name)))
+    (when (yes-or-no-p (format "Delete %s and its data? " fork))
+      (homeroom-stack--db-output (concat "sudo db-branch branch delete " (shell-quote-argument fork)))
+      (delete-file (homeroom-stack--db-url-file name))
+      (message "Deleted %s; %s uses a local DB until its next db:prepare" fork name))))
+
+(transient-define-suffix homeroom-stack--db-delete-branch ()
+  "Delete any branch in the db VM."
+  (interactive)
+  (let ((branch (homeroom-stack--db-read-branch "Delete branch: ")))
+    (when (yes-or-no-p (format "Delete %s and its data? " branch))
+      (homeroom-stack--db-compile (concat "delete " branch)
+                                  (concat "sudo db-branch branch delete " (shell-quote-argument branch))))))
+
+(defun homeroom-stack--db-token-file ()
+  (expand-file-name ".db-branch-token" homeroom-stack-root))
+
+(transient-define-suffix homeroom-stack--db-token-create (token-name)
+  "Create an API token named TOKEN-NAME and save it as the worktrees' token.
+It replaces .db-branch-token at the devenv root; revoke the old one after."
+  (interactive (list (read-string "Token name: " "devenv")))
+  (let ((file (homeroom-stack--db-token-file)))
+    (when (and (file-exists-p file)
+               (not (yes-or-no-p "Replace .db-branch-token (revoke the old token after)? ")))
+      (user-error "Aborted"))
+    (let ((token (string-trim (homeroom-stack--db-output
+                               (concat "sudo db-branch token create " (shell-quote-argument token-name))))))
+      (with-file-modes #o600
+        (write-region (concat token "\n") nil file nil 'silent))
+      (message "Saved token %s to %s" token-name file))))
+
+(defun homeroom-stack--db-tokens ()
+  "Tokens in the db VM as (\"ID  NAME\" . ID); token list has no JSON output."
+  (seq-keep (lambda (line)
+              (let ((cols (split-string line)))
+                (and (cdr cols) (not (equal (car cols) "ID"))
+                     (cons (format "%s  %s" (car cols) (cadr cols)) (car cols)))))
+            (split-string (homeroom-stack--db-output "sudo db-branch token list") "\n" t)))
+
+(transient-define-suffix homeroom-stack--db-token-revoke ()
+  "Revoke an API token.  Every worktree using it loses db-branch access."
+  (interactive)
+  (let* ((tokens (or (homeroom-stack--db-tokens) (user-error "The db VM has no tokens")))
+         (id (cdr (assoc (completing-read "Revoke token: " tokens nil t) tokens))))
+    (when (yes-or-no-p (format "Revoke token %s? " id))
+      (homeroom-stack--db-compile (concat "revoke " id)
+                                  (concat "sudo db-branch token revoke " (shell-quote-argument id))))))
+
+(transient-define-suffix homeroom-stack--db-load-base (args)
+  "Load the base from the dev dump with provision/db-branch-base.sh, then snapshot it.
+Runs on the host in a terminal: the script may ask before downloading a newer dump."
+  (interactive (list (transient-args 'homeroom-stack-db)))
+  (homeroom-stack--run "*stack-db: load base*"
+                       (lambda (_tty)
+                         (append (list "env")
+                                 (and (member "--trim" args) '("DB_BRANCH_TRIM=1"))
+                                 (and (member "--scrub" args) '("DB_BRANCH_SCRUB=1"))
+                                 (list "./provision/db-branch-base.sh")
+                                 (ensure-list (transient-arg-value "--tier=" args))))
+                       t))
+
+(transient-define-suffix homeroom-stack--db-trim ()
+  "Trim the ZFS pool so the VM's disk file gives freed space back to the Mac."
+  (interactive)
+  (let ((branches (length (homeroom-stack--db-branches))))
+    (when (yes-or-no-p (format "A trim once hung VirtualBox and blocked every write until a hard power-off. %d branch(es) exist. Trim anyway? "
+                               branches))
+      (homeroom-stack--db-compile "trim" "sudo zpool trim -w tank && sudo zpool status -t tank"))))
+
+;;;###autoload (autoload 'homeroom-stack-db "homeroom-stack" nil t)
+(transient-define-prefix homeroom-stack-db (name)
+  "db-branch in the db VM: the stack's fork, branches, API tokens, the base and the pool."
+  :value '("--tier=minimal")
+  [:description (lambda ()
+                  (let ((name (transient-scope)))
+                    (format "Stack %s: %s" name
+                            (or (ignore-errors (homeroom-stack--db-url name)) "local DB"))))
+   ["Stack fork"
+    ("p" "Fork the base (rails db:prepare)" homeroom-stack--db-prepare)
+    ("u" "Point at a fork (bin/db-branch-url)" homeroom-stack--db-repoint)
+    ("r" "Reset to its snapshot" homeroom-stack--db-reset)
+    ("x" "Delete fork" homeroom-stack--db-delete-fork)]
+   ["Branches"
+    ("b" "List" (lambda () (interactive) (homeroom-stack--db-compile "branches" "sudo db-branch branch list")))
+    ("X" "Delete one..." homeroom-stack--db-delete-branch)]
+   ["API tokens"
+    ("c" "Create into .db-branch-token" homeroom-stack--db-token-create)
+    ("t" "List" (lambda () (interactive) (homeroom-stack--db-compile "tokens" "sudo db-branch token list")))
+    ("R" "Revoke..." homeroom-stack--db-token-revoke)]]
+  [["Load base"
+    ("-t" "Tier" "--tier=" :choices ("minimal" "standard" "full"))
+    ("-T" "Trim after (hung VirtualBox once)" "--trim")
+    ("-s" "Scrub after" "--scrub")
+    ("L" "Load and snapshot (db-branch-base.sh)" homeroom-stack--db-load-base)]
+   ["Base and pool"
+    ("i" "Show base" (lambda () (interactive)
+                       (homeroom-stack--db-compile "base" "sudo db-branch base show dump")))
+    ("z" "Pool status" (lambda () (interactive)
+                         (homeroom-stack--db-compile
+                          "pool" "sudo zpool status -t tank; sudo zfs list -t all -o name,used,refer -r tank")))
+    ("S" "Scrub (in the background)" (lambda () (interactive)
+                                        (homeroom-stack--db-compile
+                                         "scrub" "sudo zpool scrub tank && sudo zpool status tank")))
+    ("M" "Trim..." homeroom-stack--db-trim)]]
+  (interactive (list (homeroom-stack--current)))
+  (transient-setup 'homeroom-stack-db nil nil :scope name))
+
 ;;; Dispatch
 
 ;;;###autoload (autoload 'homeroom-stack-dispatch "homeroom-stack" nil t)
@@ -864,6 +1067,7 @@ Reuses a live one; uses vterm unless `homeroom-stack-runner' is ghostel."
     ("t" "E2E tests..." homeroom-stack-e2e)
     ("C" "Rails console..." homeroom-stack-console)
     ("T" "VM shell..." homeroom-stack-shell)
+    ("d" "Database branches..." homeroom-stack-db)
     ("L" "List all stacks" homeroom-stack-list)
     ("N" "New stack..." homeroom-stack-new)
     ("D" "Remove stack (keep checkouts)" homeroom-stack-forget)]
