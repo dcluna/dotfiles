@@ -1049,17 +1049,27 @@ again is safe."
     "shared token"))
 
 (transient-define-suffix homeroom-stack--db-load-base (args)
-  "Load the base from the dev dump with provision/db-branch-base.sh, then snapshot it.
-Runs on the host in a terminal: the script may ask before downloading a newer dump."
+  "Load the base from the dev dump with the api's db:base:load, then snapshot it.
+Runs in the stack's API dir, which needs the db:base tasks."
   (interactive (list (transient-args 'homeroom-stack-db)))
-  (homeroom-stack--run "*stack-db: load base*"
-                       (lambda (_tty)
-                         (append (list "env")
-                                 (and (member "--trim" args) '("DB_BRANCH_TRIM=1"))
-                                 (and (member "--scrub" args) '("DB_BRANCH_SCRUB=1"))
-                                 (list "./provision/db-branch-base.sh")
-                                 (ensure-list (transient-arg-value "--tier=" args))))
-                       t))
+  (let ((name (homeroom-stack--db-scope))
+        (tier (or (transient-arg-value "--tier=" args) "minimal")))
+    (homeroom-stack--run "*stack-db: load base*"
+                         (lambda (tty)
+                           (homeroom-stack--console-argv name tty nil nil
+                                                         (list "bundle" "exec" "rails"
+                                                               (format "db:base:load[%s]" tier)))))))
+
+(transient-define-suffix homeroom-stack--db-recreate ()
+  "Fork the base's newest snapshot again as the stack's fork; its changes are lost."
+  (interactive)
+  (let ((name (homeroom-stack--db-scope)))
+    (when (yes-or-no-p (format "Re-fork %s from the newest snapshot? Its changes are lost. "
+                               (homeroom-stack--db-fork name)))
+      (homeroom-stack--run (format "*stack-db: %s recreate*" name)
+                           (lambda (tty)
+                             (homeroom-stack--console-argv name tty nil nil
+                                                           '("bundle" "exec" "rails" "db:branch:recreate")))))))
 
 (transient-define-suffix homeroom-stack--db-trim ()
   "Trim the ZFS pool so the VM's disk file gives freed space back to the Mac."
@@ -1089,6 +1099,7 @@ at once, while a trim stuck on VirtualBox's discards blocks it too."
     ("p" "Fork the base (rails db:prepare)" homeroom-stack--db-prepare)
     ("u" "Point at a fork..." homeroom-stack--db-repoint)
     ("r" "Reset to its snapshot" homeroom-stack--db-reset)
+    ("n" "Re-fork the newest snapshot" homeroom-stack--db-recreate)
     ("x" "Delete fork" homeroom-stack--db-delete-fork)
     ("k" "Own token (create or keep)" homeroom-stack--db-worktree-token-ensure)
     ("K" "Revoke own token" homeroom-stack--db-worktree-token-revoke)]
@@ -1106,9 +1117,7 @@ at once, while a trim stuck on VirtualBox's discards blocks it too."
                             nil (lambda (_) "*stack-db: prune tokens*")))))]]
   [["Load base"
     ("-t" "Tier" "--tier=" :choices ("minimal" "standard" "full"))
-    ("-T" "Trim after (hung VirtualBox once)" "--trim")
-    ("-s" "Scrub after" "--scrub")
-    ("L" "Load and snapshot (db-branch-base.sh)" homeroom-stack--db-load-base)]
+    ("L" "Load and snapshot (rails db:base:load)" homeroom-stack--db-load-base)]
    ["Base and pool"
     ("i" "Show base" (lambda () (interactive)
                        (homeroom-stack--db-compile "base" "sudo db-branch base show dump")))
