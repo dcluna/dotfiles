@@ -8,6 +8,7 @@
 (require 'transient)
 (require 'tabulated-list)
 (require 'seq)
+(require 'ansi-color)
 
 (declare-function vterm-other-window "vterm")
 (declare-function ghostel-exec "ghostel")
@@ -216,20 +217,107 @@ they differ (start.sh --reuse-ports runs on 3000/8080)."
 (defun homeroom-stack--details (name)
   "Lines describing stack NAME's checkouts.
 A checkout setup.sh would not have picked (<repo>-NAME) shows in
-`warning'; one that is not on disk shows in `error'."
-  (mapconcat
-   (lambda (repo)
-     (let* ((dir (homeroom-stack--get name (concat (upcase repo) "_DIR")))
-            (default (concat repo "-" name)))
-       (format "    %-9s %s\n" repo
-               (cond ((null dir) (propertize "none" 'face 'shadow))
-                     ((not (file-directory-p (expand-file-name dir homeroom-stack-root)))
-                      (propertize (concat dir "  (missing)") 'face 'error))
-                     ((equal dir default) dir)
-                     (t (propertize (format "%s  (setup.sh default: %s)" dir default)
-                                    'face 'warning))))))
-   '("api" "frontend" "e2e")
-   ""))
+`warning'; one that is not on disk shows in `error'.  A db line
+follows with the fork the api reports using."
+  (concat
+   (mapconcat
+    (lambda (repo)
+      (let* ((dir (homeroom-stack--get name (concat (upcase repo) "_DIR")))
+             (default (concat repo "-" name)))
+        (format "    %-9s %s\n" repo
+                (cond ((null dir) (propertize "none" 'face 'shadow))
+                      ((not (file-directory-p (expand-file-name dir homeroom-stack-root)))
+                       (propertize (concat dir "  (missing)") 'face 'error))
+                      ((equal dir default) dir)
+                      (t (propertize (format "%s  (setup.sh default: %s)" dir default)
+                                     'face 'warning))))))
+    '("api" "frontend" "e2e")
+    "")
+   (format "    %-9s %s\n" "db" (homeroom-stack--fork-report-text name))))
+
+;;; Fork in use, as the api reports it
+
+(defvar homeroom-stack--fork-reports (make-hash-table :test #'equal)
+  "Stack name to (STATE . TEXT): STATE is `checking', `done' or `failed'.")
+
+(defun homeroom-stack--fork-report-text (name)
+  (pcase (gethash name homeroom-stack--fork-reports)
+    (`(checking . ,_) (propertize "checking…" 'face 'shadow))
+    (`(done . ,text) text)
+    (`(failed . ,text) (propertize text 'face 'error))
+    (_ (propertize "not checked" 'face 'shadow))))
+
+(defun homeroom-stack--fork-report-argv (name)
+  "Argv asking stack NAME's api which db-branch fork it uses.
+Runs in the API dir with the env Rails gets there: direnv under
+USE_DIRENV, then the env options it was last started with.  A
+DATABASE_URL that hides the fork from Rails hides it here too."
+  (let ((api (concat "/vagrant/" (homeroom-stack--get name "API_DIR")))
+        (start-env (homeroom-stack--env-prefix
+                    (concat name ".fork-report")
+                    (homeroom-stack--saved-args 'homeroom-stack-start name))))
+    (funcall homeroom-stack-command-function nil
+             (concat "export PATH=\"$HOME/.rbenv/shims:$HOME/.rbenv/bin:$PATH\"; cd "
+                     (shell-quote-argument api) " && "
+                     (mapconcat
+                      #'shell-quote-argument
+                      (append (list "env" (concat "BUNDLE_GEMFILE=" api "/Gemfile") "DISABLE_SPRING=1")
+                              (and (equal (homeroom-stack--get name "USE_DIRENV") "true")
+                                   '("direnv" "exec" "."))
+                              start-env
+                              '("bundle" "exec" "rails" "runner"
+                                "DbBranch::Fork.new(output: $stdout).report_fork_in_use"))
+                      " ")))))
+
+(defun homeroom-stack--check-fork (name)
+  "Ask stack NAME's api, in the background, which fork it uses."
+  (when (and (homeroom-stack--get name "API_DIR")
+             (not (eq (car (gethash name homeroom-stack--fork-reports)) 'checking)))
+    (puthash name '(checking) homeroom-stack--fork-reports)
+    (let* ((default-directory (expand-file-name homeroom-stack-root))
+           (out (generate-new-buffer (format " *stack-fork %s*" name)))
+           (err (generate-new-buffer (format " *stack-fork %s stderr*" name)))
+           ;; own pipe, so Emacs's "Process ... finished" note stays out of ERR
+           (err-pipe (make-pipe-process :name (concat "stack-fork-stderr-" name)
+                                        :buffer err :sentinel #'ignore :noquery t)))
+      (make-process
+       :name (concat "stack-fork-" name)
+       :buffer out
+       :stderr err-pipe
+       :noquery t
+       :command (homeroom-stack--fork-report-argv name)
+       :sentinel (lambda (proc _event)
+                   (unless (process-live-p proc)
+                     (puthash name (homeroom-stack--fork-report-result proc out err)
+                              homeroom-stack--fork-reports)
+                     (kill-buffer out)
+                     (kill-buffer err)
+                     (homeroom-stack--reprint-list)))))))
+
+(defun homeroom-stack--fork-report-result (proc out err)
+  "(STATE . TEXT) from the finished runner PROC's OUT and ERR buffers."
+  (let ((report (with-current-buffer out
+                  (goto-char (point-min))
+                  (and (re-search-forward "^Using the db-branch fork.*$" nil t)
+                       (match-string 0)))))
+    (cond (report (cons 'done report))
+          ((zerop (process-exit-status proc))
+           (cons 'done "no fork in use: DATABASE_URL or DEV_DATABASE_URL is set, or there is no tmp/db-branch.url"))
+          (t (cons 'failed
+                   (with-current-buffer err
+                     (goto-char (point-min))
+                     (truncate-string-to-width
+                      (string-trim
+                       (ansi-color-filter-apply
+                       (if (re-search-forward "^.*([A-Z][A-Za-z:]*Error[A-Za-z]*)$" nil t)
+                           (match-string 0)
+                         (car (last (split-string (buffer-string) "\n" t))))))
+                      200 nil nil "…")))))))
+
+(defun homeroom-stack--reprint-list ()
+  "Reprint the stack list from the entries it already has; no VM call."
+  (when-let* ((buf (get-buffer homeroom-stack--list-buffer)))
+    (with-current-buffer buf (tabulated-list-print t))))
 
 (defun homeroom-stack--print-entry (id cols)
   "Print the row, then ID's details when it is expanded."
@@ -246,7 +334,8 @@ A checkout setup.sh would not have picked (<repo>-NAME) shows in
     (setq homeroom-stack--expanded
           (if (member id homeroom-stack--expanded)
               (delete id homeroom-stack--expanded)
-            (cons id homeroom-stack--expanded)))
+            (progn (homeroom-stack--check-fork id)
+                   (cons id homeroom-stack--expanded))))
     ;; reprint from the entries already fetched; no VM call
     (tabulated-list-print t)))
 
@@ -302,7 +391,8 @@ Fixed widths let long stack names and dirs run into the next column."
   (add-hook 'tabulated-list-revert-hook
             (lambda ()
               (setq tabulated-list-entries (homeroom-stack--entries))
-              (homeroom-stack--fit-format tabulated-list-entries))
+              (homeroom-stack--fit-format tabulated-list-entries)
+              (mapc #'homeroom-stack--check-fork homeroom-stack--expanded))
             nil t)
   (homeroom-stack--fit-format nil))
 
