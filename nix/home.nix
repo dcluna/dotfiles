@@ -196,6 +196,7 @@ in
     # ".config/home-manager/home.nix".source = $HOME/dotfiles/nix/home.nix;
     # ".zshrc".source = ./.zshrc;
     ".psqlrc".source = mkSymlink ".psqlrc";
+    ".mutineer.yml".source = mkSymlink ".mutineer.yml";
     ".irbrc".source = ../.irbrc;
     ".pryrc".source = ../.pryrc;
     ".railsrc".source = ../.railsrc;
