@@ -2533,6 +2533,7 @@ _u_pdate
             (save-buffer)))))))
 
 (use-package claude-code
+  :after monet
   :ensure t
   ;; :vc (:url "https://github.com/stevemolitor/claude-code.el" :rev :newest)
   :straight (:type git :host github :repo "stevemolitor/claude-code.el" :branch "main"
