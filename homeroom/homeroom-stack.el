@@ -1142,18 +1142,6 @@ again is safe."
       "own token"
     "shared token"))
 
-(transient-define-suffix homeroom-stack--db-load-base (args)
-  "Load the base from the dev dump with the api's db:base:load, then snapshot it.
-Runs in the stack's API dir, which needs the db:base tasks."
-  (interactive (list (transient-args 'homeroom-stack-db)))
-  (let ((name (homeroom-stack--db-scope))
-        (tier (or (transient-arg-value "--tier=" args) "minimal")))
-    (homeroom-stack--run "*stack-db: load base*"
-                         (lambda (tty)
-                           (homeroom-stack--console-argv name tty nil nil
-                                                         (list "bundle" "exec" "rails"
-                                                               (format "db:base:load[%s]" tier)))))))
-
 (transient-define-suffix homeroom-stack--db-recreate ()
   "Fork the base's newest snapshot again as the stack's fork; its changes are lost."
   (interactive)
@@ -1182,14 +1170,18 @@ at once, while a trim stuck on VirtualBox's discards blocks it too."
 
 ;;;###autoload (autoload 'homeroom-stack-db "homeroom-stack" nil t)
 (transient-define-prefix homeroom-stack-db (name)
-  "db-branch in the db VM: the stack's fork, branches, API tokens, the base and the pool."
-  :value '("--tier=minimal")
+  "db-branch in the db VM: the stack's fork, branches, API tokens, the base and the pool.
+Only the Stack fork commands need a stack.  NAME is the list row's stack or
+the one at `default-directory'; with a prefix argument, read one.  Without
+one, the Stack fork commands are off."
   [:description (lambda ()
-                  (let ((name (transient-scope)))
-                    (format "Stack %s: %s, %s" name
-                            (or (ignore-errors (homeroom-stack--db-url name)) "local DB")
-                            (homeroom-stack--db-token-kind name))))
+                  (if-let* ((name (transient-scope)))
+                      (format "Stack %s: %s, %s" name
+                              (or (ignore-errors (homeroom-stack--db-url name)) "local DB")
+                              (homeroom-stack--db-token-kind name))
+                    "db VM (no stack: C-u for one)"))
    ["Stack fork"
+    :inapt-if (lambda () (null (transient-scope)))
     ("p" "Fork the base (rails db:prepare)" homeroom-stack--db-prepare)
     ("u" "Point at a fork..." homeroom-stack--db-repoint)
     ("r" "Reset to its snapshot" homeroom-stack--db-reset)
@@ -1210,10 +1202,9 @@ at once, while a trim stuck on VirtualBox's discards blocks it too."
        (let ((default-directory (expand-file-name homeroom-stack-root)))
          (compilation-start "./provision/db-branch-worktree-token.sh --prune"
                             nil (lambda (_) "*stack-db: prune tokens*")))))]]
-  [["Load base"
-    ("-t" "Tier" "--tier=" :choices ("minimal" "standard" "full"))
-    ("L" "Load and snapshot (rails db:base:load)" homeroom-stack--db-load-base)]
-   ["Base and pool"
+  [["Base and pool"
+    ("L" "Load and snapshot (any api checkout)..." homeroom-db-branch-load)
+    ("T" "Snapshot (any api checkout)..." homeroom-db-branch-snapshot)
     ("i" "Show base" (lambda () (interactive)
                        (homeroom-stack--db-compile "base" "sudo db-branch base show dump")))
     ("z" "Pool status" (lambda () (interactive)
@@ -1224,13 +1215,18 @@ at once, while a trim stuck on VirtualBox's discards blocks it too."
                                          "scrub" "sudo zpool scrub tank && sudo zpool status tank")))
     ("M" "Trim..." homeroom-stack--db-trim)
     ("m" "Cancel trim" homeroom-stack--db-trim-cancel)]]
-  (interactive (list (homeroom-stack--current)))
+  (interactive (list (if current-prefix-arg
+                         (completing-read "Stack: " (homeroom-stack-names) nil t nil nil
+                                          (homeroom-stack--at-directory))
+                       (or (transient-scope 'homeroom-stack-dispatch)
+                           (and (derived-mode-p 'homeroom-stack-list-mode) (tabulated-list-get-id))
+                           (homeroom-stack--at-directory)))))
   (transient-setup 'homeroom-stack-db nil nil :scope name))
 
 ;;;###autoload (autoload 'homeroom-db-branch-list "homeroom-db-branch" nil t)
-(autoload 'homeroom-db-branch-list
-  (expand-file-name "homeroom-db-branch" (file-name-directory (or load-file-name buffer-file-name)))
-  nil t)
+(let ((file (expand-file-name "homeroom-db-branch" (file-name-directory (or load-file-name buffer-file-name)))))
+  (dolist (fn '(homeroom-db-branch-list homeroom-db-branch-load homeroom-db-branch-snapshot))
+    (autoload fn file nil t)))
 
 ;;; Dispatch
 

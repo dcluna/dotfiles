@@ -409,7 +409,7 @@ Worktree tokens can't reach it; attach it to a stack with \\[homeroom-db-branch-
 (defun homeroom-db-branch-snapshot (checkout)
   "Snapshot the base; new forks and re-forks start from it.  Runs in api CHECKOUT."
   (interactive (list (homeroom-db-branch--read-checkout "Run db:base:snapshot in api checkout: ")))
-  (let ((base (homeroom-db-branch--base)))
+  (let ((base (or (ignore-errors (homeroom-db-branch--base)) (read-string "Base: " nil nil "dump"))))
     (when (yes-or-no-p (format "Snapshot base %s? " base))
       (homeroom-db-branch--rake-in checkout (format "db:base:snapshot[%s]" base)))))
 
@@ -430,6 +430,12 @@ Without a base at point, it loads (or creates) the base named dump."
       (homeroom-db-branch--rake-in checkout (format "db:base:load[%s,,%s]" tier base)))))
 
 ;;; Mode
+
+(defun homeroom-db-branch-vm-menu ()
+  "The db menu without a stack: tokens, branches, the base and the pool."
+  (interactive)
+  (transient-setup 'homeroom-stack-db nil nil :scope nil))
+
 
 (transient-define-prefix homeroom-db-branch-menu ()
   "Commands of the db-branch table."
@@ -455,7 +461,7 @@ Without a base at point, it loads (or creates) the base named dump."
     ("L" "Load from dump" homeroom-db-branch-load)]
    ["VM"
     ("g" "Refresh" homeroom-db-branch-refresh)
-    ("t" "Tokens..." homeroom-stack-db)
+    ("t" "Tokens, branches, pool..." homeroom-db-branch-vm-menu)
     ("z" "Pool status" (lambda () (interactive)
                          (homeroom-stack--db-compile
                           "pool" "sudo zpool status -x tank; sudo zfs list -t all -o name,used,refer -r tank")))]])
@@ -482,7 +488,7 @@ Without a base at point, it loads (or creates) the base named dump."
   "S" #'homeroom-db-branch-snapshot
   "M" #'homeroom-db-branch-migrate
   "L" #'homeroom-db-branch-load
-  "t" #'homeroom-stack-db)
+  "t" #'homeroom-db-branch-vm-menu)
 
 (define-derived-mode homeroom-db-branch-mode tabulated-list-mode "db-branch"
   "Bases and forks in the db VM.
