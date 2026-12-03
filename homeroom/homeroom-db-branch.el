@@ -507,8 +507,20 @@ Without a base at point, it loads (or creates) the base named dump."
   (setq-local revert-buffer-function (lambda (&rest _) (homeroom-db-branch-refresh)))
   (tabulated-list-init-header))
 
+;; Spacemacs: evilified state, so hjkl/gg/G// move.  The keys it shadows
+;; move: h menu → H, g refresh → gr, n re-fork → F.  Without Spacemacs,
+;; plain emacs state keeps the map as is.
 (with-eval-after-load 'evil
   (evil-set-initial-state 'homeroom-db-branch-mode 'emacs))
+(with-eval-after-load 'evil-evilified-state
+  ;; eval: the macro only exists once Spacemacs has loaded it
+  (eval '(evilified-state-evilify-map homeroom-db-branch-mode-map
+           :mode homeroom-db-branch-mode
+           :bindings
+           "H" #'homeroom-db-branch-menu
+           "gr" #'homeroom-db-branch-refresh
+           "F" #'homeroom-db-branch-recreate)
+        t))
 
 ;;;###autoload
 (defun homeroom-db-branch-list ()
