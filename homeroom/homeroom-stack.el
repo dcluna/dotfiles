@@ -1030,12 +1030,16 @@ rerun it when the port moved."
                                (cons (format "%-28s %-12s %s  port %s" .name .status .base .connection.port)
                                      b)))
                            (or (homeroom-stack--db-branches) (user-error "The db VM has no branches"))))
-         (branch (cdr (assoc (completing-read "Point at fork: " branches nil t) branches)))
-         (file (homeroom-stack--db-url-file name))
-         ;; same user and database as DbBranch::Fork#url_for and bin/db-branch-url
-         (url (let-alist branch
-                (format "postgres://vagrant:vagrant@%s:%s/%s" .connection.host .connection.port
-                        (or (getenv "DB_BRANCH_DATABASE") "dashboard_development")))))
+         (branch (cdr (assoc (completing-read "Point at fork: " branches nil t) branches))))
+    (homeroom-stack--db-write-url name branch)))
+
+(defun homeroom-stack--db-write-url (name branch)
+  "Write BRANCH's URL (an alist from branch list -o json) to stack NAME's api."
+  (let ((file (homeroom-stack--db-url-file name))
+        ;; same user and database as DbBranch::Fork#url_for and bin/db-branch-url
+        (url (let-alist branch
+               (format "postgres://vagrant:vagrant@%s:%s/%s" .connection.host .connection.port
+                       (or (getenv "DB_BRANCH_DATABASE") "dashboard_development")))))
     (make-directory (file-name-directory file) t)
     (write-region (concat url "\n") nil file nil 'silent)
     (message "%s now uses %s" name url)))
@@ -1194,6 +1198,7 @@ at once, while a trim stuck on VirtualBox's discards blocks it too."
     ("k" "Own token (create or keep)" homeroom-stack--db-worktree-token-ensure)
     ("K" "Revoke own token" homeroom-stack--db-worktree-token-revoke)]
    ["Branches"
+    ("B" "Table of bases and forks" homeroom-db-branch-list)
     ("b" "List" (lambda () (interactive) (homeroom-stack--db-compile "branches" "sudo db-branch branch list")))
     ("X" "Delete one..." homeroom-stack--db-delete-branch)]
    ["API tokens"
@@ -1221,6 +1226,11 @@ at once, while a trim stuck on VirtualBox's discards blocks it too."
     ("m" "Cancel trim" homeroom-stack--db-trim-cancel)]]
   (interactive (list (homeroom-stack--current)))
   (transient-setup 'homeroom-stack-db nil nil :scope name))
+
+;;;###autoload (autoload 'homeroom-db-branch-list "homeroom-db-branch" nil t)
+(autoload 'homeroom-db-branch-list
+  (expand-file-name "homeroom-db-branch" (file-name-directory (or load-file-name buffer-file-name)))
+  nil t)
 
 ;;; Dispatch
 
