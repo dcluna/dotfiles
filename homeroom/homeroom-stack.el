@@ -70,6 +70,15 @@ reset what it sets."
                       (append prefix (cons (concat "/vagrant/worktrees/" script) args))
                       " ")))
 
+(defun homeroom-stack--direnv (dir &optional name)
+  "Words that run a command under DIR's .envrc: direnv exec, or nil.
+DIR is relative to `homeroom-stack-root'.  Nil when DIR has no .envrc, or
+when stack NAME's config sets USE_DIRENV=false.  A blocked .envrc stops
+the command with direnv's error; run `direnv allow' there."
+  (and (not (equal (and name (homeroom-stack--get name "USE_DIRENV")) "false"))
+       (file-exists-p (expand-file-name ".envrc" (expand-file-name dir homeroom-stack-root)))
+       '("direnv" "exec" ".")))
+
 (defun homeroom-stack--refresh-list (&rest _)
   (when-let* ((buf (get-buffer homeroom-stack--list-buffer)))
     (with-current-buffer buf (revert-buffer))))
@@ -249,8 +258,8 @@ follows with the fork the api reports using."
 
 (defun homeroom-stack--fork-report-argv (name)
   "Argv asking stack NAME's api which db-branch fork it uses.
-Runs in the API dir with the env Rails gets there: direnv under
-USE_DIRENV, then the env options it was last started with.  A
+Runs in the API dir with the env Rails gets there: its .envrc, then the
+env options it was last started with.  A
 DATABASE_URL that hides the fork from Rails hides it here too."
   (let ((api (concat "/vagrant/" (homeroom-stack--get name "API_DIR")))
         (start-env (homeroom-stack--env-prefix
@@ -262,8 +271,7 @@ DATABASE_URL that hides the fork from Rails hides it here too."
                      (mapconcat
                       #'shell-quote-argument
                       (append (list "env" (concat "BUNDLE_GEMFILE=" api "/Gemfile") "DISABLE_SPRING=1")
-                              (and (equal (homeroom-stack--get name "USE_DIRENV") "true")
-                                   '("direnv" "exec" "."))
+                              (homeroom-stack--direnv (homeroom-stack--get name "API_DIR") name)
                               start-env
                               '("bundle" "exec" "rails" "runner"
                                 "DbBranch::Fork.new(output: $stdout).report_fork_in_use"))
@@ -618,7 +626,7 @@ so PREFIX's variables override it."
              (concat "cd " (shell-quote-argument (concat "/vagrant/" (homeroom-stack--e2e-dir name)))
                      " && "
                      (mapconcat #'shell-quote-argument
-                                (append '("direnv" "exec" ".") prefix
+                                (append (homeroom-stack--direnv (homeroom-stack--e2e-dir name) name) prefix
                                         '("npm" "run" "test" "--") files flags)
                                 " ")))))
 
@@ -658,7 +666,7 @@ The stack must be running with --e2e or --workers."
 (defun homeroom-stack--console-argv (name tty prefix args &optional command)
   "Argv running COMMAND (default rails console) in stack NAME's API dir.
 Sets the env start.sh gives Rails (REDIS_URL, HOST, ...), then lets the
-stack's .envrc override it under USE_DIRENV, then PREFIX overrides both."
+stack's .envrc override it, then PREFIX overrides both."
   (let* ((get (lambda (key) (homeroom-stack--get name key)))
          (rails (homeroom-stack--live-port name "rails" "RAILS_PORT"))
          (frontend (homeroom-stack--live-port name "frontend" "FRONTEND_PORT"))
@@ -677,7 +685,7 @@ stack's .envrc override it under USE_DIRENV, then PREFIX overrides both."
                              (concat "API_HOST=http://localhost:" rails)
                              (concat "CLIENT_PORT=" frontend))
                        (and (member "--e2e" args) '("E2E_TESTING=ON"))
-                       (and (equal (funcall get "USE_DIRENV") "true") '("direnv" "exec" "."))
+                       (homeroom-stack--direnv (funcall get "API_DIR") name)
                        prefix
                        (or command
                            (append '("bundle" "exec" "rails" "console")

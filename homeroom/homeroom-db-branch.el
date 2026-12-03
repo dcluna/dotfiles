@@ -265,7 +265,11 @@ path relative to it or as a host path.  Returns the path relative to it."
            (funcall homeroom-stack-command-function tty
                     (concat "export PATH=\"$HOME/.rbenv/shims:$HOME/.rbenv/bin:$PATH\"; cd "
                             (shell-quote-argument (concat "/vagrant/" checkout))
-                            " && DISABLE_SPRING=1 bundle exec rails " (shell-quote-argument task)))))
+                            " && "
+                            (mapconcat #'shell-quote-argument
+                                       (append '("env" "DISABLE_SPRING=1") (homeroom-stack--direnv checkout)
+                                               (list "bundle" "exec" "rails" task))
+                                       " ")))))
     (homeroom-db-branch--then-refresh buf)))
 
 (defun homeroom-db-branch-show ()
