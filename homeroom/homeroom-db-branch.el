@@ -238,6 +238,36 @@ printf ',\"avail\":%s,\"mem\":%s,\"arc\":%s,\"branch_mb\":%s}' \\
                                                              (list "bundle" "exec" "rails" task))))
     (homeroom-db-branch--then-refresh buf)))
 
+(defvar homeroom-db-branch--checkout-history nil)
+
+(defun homeroom-db-branch--read-checkout (prompt)
+  "Read an api checkout under `homeroom-stack-root' that has the db:base tasks.
+Offers the api checkouts there; any directory under the root works, as a
+path relative to it or as a host path.  Returns the path relative to it."
+  (let* ((root (expand-file-name homeroom-stack-root))
+         (dir (file-relative-name
+               (expand-file-name (completing-read prompt (homeroom-stack--checkouts "api") nil nil nil
+                                                  'homeroom-db-branch--checkout-history
+                                                  (car homeroom-db-branch--checkout-history))
+                                 root)
+               root)))
+    (when (string-prefix-p ".." dir)
+      (user-error "%s is outside %s, so the VM can't see it" dir root))
+    (unless (file-exists-p (expand-file-name "lib/tasks/db_branch.rake" (expand-file-name dir root)))
+      (user-error "%s has no db:base tasks (lib/tasks/db_branch.rake)" dir))
+    (directory-file-name dir)))
+
+(defun homeroom-db-branch--rake-in (checkout task)
+  "Run `rails TASK' in CHECKOUT, relative to the devenv root, then refresh."
+  (let ((buf (format "*db-branch: %s %s*" checkout task)))
+    (homeroom-stack--run
+     buf (lambda (tty)
+           (funcall homeroom-stack-command-function tty
+                    (concat "export PATH=\"$HOME/.rbenv/shims:$HOME/.rbenv/bin:$PATH\"; cd "
+                            (shell-quote-argument (concat "/vagrant/" checkout))
+                            " && DISABLE_SPRING=1 bundle exec rails " (shell-quote-argument task)))))
+    (homeroom-db-branch--then-refresh buf)))
+
 (defun homeroom-db-branch-show ()
   "Show the base and its snapshots, or the fork and its checkpoints."
   (interactive)
@@ -376,28 +406,28 @@ Worktree tokens can't reach it; attach it to a stack with \\[homeroom-db-branch-
   (let ((base (homeroom-db-branch--base)))
     (homeroom-db-branch--cli (concat "create " name) "branch" "create" name "--base" base)))
 
-(defun homeroom-db-branch-snapshot (stack)
-  "Snapshot the base; new forks and re-forks start from it.  Runs in STACK's api."
-  (interactive (list (homeroom-db-branch--read-stack "Run db:base:snapshot in stack: ")))
+(defun homeroom-db-branch-snapshot (checkout)
+  "Snapshot the base; new forks and re-forks start from it.  Runs in api CHECKOUT."
+  (interactive (list (homeroom-db-branch--read-checkout "Run db:base:snapshot in api checkout: ")))
   (let ((base (homeroom-db-branch--base)))
     (when (yes-or-no-p (format "Snapshot base %s? " base))
-      (homeroom-db-branch--rake stack (format "db:base:snapshot[%s]" base)))))
+      (homeroom-db-branch--rake-in checkout (format "db:base:snapshot[%s]" base)))))
 
-(defun homeroom-db-branch-migrate (stack)
-  "Run STACK's api migrations on the base, then snapshot it."
-  (interactive (list (homeroom-db-branch--read-stack "Migrate the base with stack: ")))
+(defun homeroom-db-branch-migrate (checkout)
+  "Run api CHECKOUT's migrations on the base, then snapshot it."
+  (interactive (list (homeroom-db-branch--read-checkout "Migrate the base with api checkout: ")))
   (let ((base (homeroom-db-branch--base)))
-    (when (yes-or-no-p (format "Migrate base %s with %s's migrations and snapshot it? " base stack))
-      (homeroom-db-branch--rake stack (format "db:base:migrate[%s]" base)))))
+    (when (yes-or-no-p (format "Migrate base %s with %s's migrations and snapshot it? " base checkout))
+      (homeroom-db-branch--rake-in checkout (format "db:base:migrate[%s]" base)))))
 
-(defun homeroom-db-branch-load (stack tier)
-  "Load the base from the TIER dev dump with STACK's api, then snapshot it.
+(defun homeroom-db-branch-load (checkout tier)
+  "Load the base from the TIER dev dump with api CHECKOUT, then snapshot it.
 Without a base at point, it loads (or creates) the base named dump."
-  (interactive (list (homeroom-db-branch--read-stack "Load the base with stack: ")
+  (interactive (list (homeroom-db-branch--read-checkout "Load the base with api checkout: ")
                      (completing-read "Tier: " '("minimal" "standard" "full") nil t nil nil "minimal")))
   (let ((base (or (ignore-errors (homeroom-db-branch--base)) "dump")))
     (when (yes-or-no-p (format "Replace base %s with the %s dump? Forks keep their data. " base tier))
-      (homeroom-db-branch--rake stack (format "db:base:load[%s,,%s]" tier base)))))
+      (homeroom-db-branch--rake-in checkout (format "db:base:load[%s,,%s]" tier base)))))
 
 ;;; Mode
 
