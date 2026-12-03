@@ -762,10 +762,12 @@ REPO itself, REPO-* and REPO_*, when they hold a .git or .jj."
                             (replace-regexp-in-string "\\`api\\([-_]\\|\\'\\)" "" api))))
     (when (member name (homeroom-stack-names))
       (user-error "Stack %s already exists" name))
-    (homeroom-stack--run (format "*stack-new: %s*" name)
-                         (lambda (tty)
-                           (apply #'homeroom-stack--script-argv tty nil "setup.sh" "api" name
-                                  (homeroom-stack--start-flags args))))))
+    (let ((env (seq-filter (lambda (arg) (string-prefix-p "DB_BRANCH" arg)) args)))
+      (homeroom-stack--run (format "*stack-new: %s*" name)
+                           (lambda (tty)
+                             (apply #'homeroom-stack--script-argv tty (and env (cons "env" env))
+                                    "setup.sh" "api" name
+                                    (homeroom-stack--start-flags (seq-difference args env))))))))
 
 ;;;###autoload (autoload 'homeroom-stack-new "homeroom-stack" nil t)
 (transient-define-prefix homeroom-stack-new ()
@@ -776,6 +778,10 @@ REPO itself, REPO-* and REPO_*, when they hold a .git or .jj."
     :reader (lambda (&rest r) (apply #'homeroom-stack--read-checkout "frontend" r)))
    ("-e" "E2E (its .envrc gets this stack's ports)" "--e2e-dir="
     :reader (lambda (&rest r) (apply #'homeroom-stack--read-checkout "e2e" r)))]
+  ["db-branch: an api with the db-branch code and no fork gets one"
+   ("-d" "Fork (off: keep its DB, on: fail without a fork)" "DB_BRANCH=" :choices ("off" "on"))
+   ("-N" "Fork name (default: from the checkout's DB suffix)" "DB_BRANCH_NAME=")
+   ("-b" "Base to fork (default: dump)" "DB_BRANCH_BASE=")]
   [("n" "Create" homeroom-stack--do-new)])
 
 (defun homeroom-stack-forget (name)
