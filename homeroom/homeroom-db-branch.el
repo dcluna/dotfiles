@@ -198,6 +198,15 @@ printf ',\"avail\":%s,\"mem\":%s,\"arc\":%s,\"branch_mb\":%s}' \\
     (if (eq (car id) 'base) (cdr id)
       (alist-get 'base (homeroom-db-branch--branch (cdr id))))))
 
+(defun homeroom-db-branch--read-base (prompt)
+  "The base at point; elsewhere, read one with PROMPT (default dump)."
+  (or (ignore-errors (homeroom-db-branch--base))
+      (completing-read prompt (or (when-let* ((buf (get-buffer homeroom-db-branch--buffer)))
+                                    (mapcar (lambda (b) (alist-get 'name b))
+                                            (alist-get 'bases (buffer-local-value 'homeroom-db-branch--data buf))))
+                                  '("dump"))
+                       nil nil nil nil "dump")))
+
 (defun homeroom-db-branch--branch (name)
   (seq-find (lambda (b) (equal (alist-get 'name b) name))
             (alist-get 'branches homeroom-db-branch--data)))
@@ -413,23 +422,23 @@ Worktree tokens can't reach it; attach it to a stack with \\[homeroom-db-branch-
 (defun homeroom-db-branch-snapshot (checkout)
   "Snapshot the base; new forks and re-forks start from it.  Runs in api CHECKOUT."
   (interactive (list (homeroom-db-branch--read-checkout "Run db:base:snapshot in api checkout: ")))
-  (let ((base (or (ignore-errors (homeroom-db-branch--base)) (read-string "Base: " nil nil "dump"))))
+  (let ((base (homeroom-db-branch--read-base "Snapshot base: ")))
     (when (yes-or-no-p (format "Snapshot base %s? " base))
       (homeroom-db-branch--rake-in checkout (format "db:base:snapshot[%s]" base)))))
 
 (defun homeroom-db-branch-migrate (checkout)
   "Run api CHECKOUT's migrations on the base, then snapshot it."
   (interactive (list (homeroom-db-branch--read-checkout "Migrate the base with api checkout: ")))
-  (let ((base (homeroom-db-branch--base)))
+  (let ((base (homeroom-db-branch--read-base "Migrate base: ")))
     (when (yes-or-no-p (format "Migrate base %s with %s's migrations and snapshot it? " base checkout))
       (homeroom-db-branch--rake-in checkout (format "db:base:migrate[%s]" base)))))
 
 (defun homeroom-db-branch-load (checkout tier)
   "Load the base from the TIER dev dump with api CHECKOUT, then snapshot it.
-Without a base at point, it loads (or creates) the base named dump."
+Without a base at point, it asks for one; a new name creates that base."
   (interactive (list (homeroom-db-branch--read-checkout "Load the base with api checkout: ")
                      (completing-read "Tier: " '("minimal" "standard" "full") nil t nil nil "minimal")))
-  (let ((base (or (ignore-errors (homeroom-db-branch--base)) "dump")))
+  (let ((base (homeroom-db-branch--read-base "Load base: ")))
     (when (yes-or-no-p (format "Replace base %s with the %s dump? Forks keep their data. " base tier))
       (homeroom-db-branch--rake-in checkout (format "db:base:load[%s,,%s]" tier base)))))
 

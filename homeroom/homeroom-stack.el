@@ -1219,6 +1219,7 @@ one, the Stack fork commands are off."
   [["Base and pool"
     ("L" "Load and snapshot (any api checkout)..." homeroom-db-branch-load)
     ("T" "Snapshot (any api checkout)..." homeroom-db-branch-snapshot)
+    ("G" "Migrate and snapshot (any api checkout)..." homeroom-db-branch-migrate)
     ("i" "Show base" (lambda () (interactive)
                        (homeroom-stack--db-compile "base" "sudo db-branch base show dump")))
     ("z" "Pool status" (lambda () (interactive)
@@ -1239,7 +1240,8 @@ one, the Stack fork commands are off."
 
 ;;;###autoload (autoload 'homeroom-db-branch-list "homeroom-db-branch" nil t)
 (let ((file (expand-file-name "homeroom-db-branch" (file-name-directory (or load-file-name buffer-file-name)))))
-  (dolist (fn '(homeroom-db-branch-list homeroom-db-branch-load homeroom-db-branch-snapshot))
+  (dolist (fn '(homeroom-db-branch-list homeroom-db-branch-load homeroom-db-branch-snapshot
+                homeroom-db-branch-migrate))
     (autoload fn file nil t)))
 
 ;;; Dispatch
