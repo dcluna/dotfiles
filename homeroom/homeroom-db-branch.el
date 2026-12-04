@@ -13,6 +13,7 @@
 (require 'seq)
 (require 'cl-lib)
 (require 'parse-time)
+(require 'sql)
 
 (declare-function evil-set-initial-state "evil-core")
 
@@ -363,6 +364,53 @@ the URL the api reads."
                          (lambda (tty) (append (homeroom-stack--db-argv cmd) (and tty '("-t"))))
                          t)))
 
+;; The VM forwards the fork ports to the Mac's localhost.
+(defun homeroom-db-branch--sql-login (id)
+  "Login of fork or base ID for psql on the Mac: (USER DATABASE PORT PASSWORD).
+The database is the app's; `connect' names postgres."
+  (if (eq (car id) 'branch)
+      (let-alist (json-parse-string
+                  (homeroom-stack--db-output
+                   (concat "sudo db-branch connect -o json --reveal " (shell-quote-argument (cdr id))))
+                  :object-type 'alist)
+        (list .user "dashboard_development" .port .password))
+    (list "vagrant" "dashboard_development"
+          (alist-get 'port (seq-find (lambda (b) (equal (alist-get 'name b) (cdr id)))
+                                     (alist-get 'bases homeroom-db-branch--data)))
+          "vagrant")))
+
+(defun homeroom-db-branch--sqli (id)
+  "The SQLi buffer on the fork or base ID; start it when it isn't running.
+The password goes in through PGPASSWORD, never in argv or the buffer."
+  (let ((name (format "db-branch: %s" (cdr id))))
+    (if (comint-check-proc (format "*SQL: %s*" name))
+        (get-buffer (format "*SQL: %s*" name))
+      (pcase-let* ((`(,user ,database ,port ,password) (homeroom-db-branch--sql-login id))
+                   (sql-user user) (sql-database database) (sql-server "localhost")
+                   (sql-port port) (sql-postgres-login-params nil)
+                   (process-environment (cons (concat "PGPASSWORD=" password) process-environment)))
+        (save-window-excursion (sql-product-interactive 'postgres name))
+        (get-buffer (format "*SQL: %s*" name))))))
+
+(defun homeroom-db-branch-sqli ()
+  "Open an SQLi (sql-mode) buffer on the fork or base at point."
+  (interactive)
+  (pop-to-buffer (homeroom-db-branch--sqli (homeroom-db-branch--id))))
+
+(defun homeroom-db-branch-set-sqli (sql-buf)
+  "Point the sql-mode buffer SQL-BUF at the fork or base at point.
+Like `sql-set-sqli-buffer': \\[sql-send-paragraph] and friends then go to it."
+  (interactive
+   (list (read-buffer "Send SQL from buffer: "
+                      (seq-find (lambda (b) (eq (buffer-local-value 'major-mode b) 'sql-mode)) (buffer-list))
+                      t (lambda (b) (eq (buffer-local-value 'major-mode (get-buffer (if (consp b) (car b) b))) 'sql-mode)))))
+  (let ((sqli (homeroom-db-branch--sqli (homeroom-db-branch--id))))
+    (with-current-buffer sql-buf
+      (sql-set-product 'postgres)
+      (setq-local sql-buffer (buffer-name sqli))
+      (run-hooks 'sql-set-sqli-hook))
+    (message "%s now sends to %s" sql-buf (buffer-name sqli))))
+
 (defun homeroom-db-branch-attach (stack)
   "Point STACK's api at the fork at point, as bin/db-branch-url does."
   (interactive (list (homeroom-db-branch--read-stack "Point stack at this fork: ")))
@@ -412,12 +460,18 @@ until its next db:prepare."
       (message "Deleted %s" (mapconcat #'car stacks ", "))
       (homeroom-db-branch-refresh))))
 
-(defun homeroom-db-branch-create (name)
-  "Fork the base at point (or the fork's base) as NAME, owned by the VM's root.
+(defun homeroom-db-branch-create (name snapshot)
+  "Fork SNAPSHOT of the base at point (or the fork's base) as NAME.
+The VM's root owns it.
 Worktree tokens can't reach it; attach it to a stack with \\[homeroom-db-branch-attach]."
-  (interactive (list (read-string "New fork name: ")))
-  (let ((base (homeroom-db-branch--base)))
-    (homeroom-db-branch--cli (concat "create " name) "branch" "create" name "--base" base)))
+  (interactive
+   (let* ((base (seq-find (lambda (b) (equal (alist-get 'name b) (homeroom-db-branch--base)))
+                          (alist-get 'bases homeroom-db-branch--data)))
+          (snaps (reverse (mapcar (lambda (s) (alist-get 'name s)) (alist-get 'snapshots base)))))
+     (list (read-string "New fork name: ")
+           (completing-read "Snapshot: " snaps nil t nil nil (alist-get 'latest_snapshot base)))))
+  (homeroom-db-branch--cli (concat "create " name) "branch" "create" name
+                           "--base" (homeroom-db-branch--base) "--snapshot" snapshot))
 
 (defun homeroom-db-branch-snapshot (checkout)
   "Snapshot the base; new forks and re-forks start from it.  Runs in api CHECKOUT."
@@ -461,7 +515,9 @@ Without a base at point, it asks for one; a new name creates that base."
     ("R" "Restore a checkpoint..." homeroom-db-branch-restore)
     ("e" "Extend expiry" homeroom-db-branch-extend)
     ("a" "Point a stack at it" homeroom-db-branch-attach)
-    ("s" "psql" homeroom-db-branch-psql)]
+    ("s" "psql" homeroom-db-branch-psql)
+    ("Q" "SQLi (sql-mode)" homeroom-db-branch-sqli)
+    ("b" "Point a sql-mode buffer at it" homeroom-db-branch-set-sqli)]
    ["Delete"
     ("d" "Flag" homeroom-db-branch-flag)
     ("u" "Unflag" homeroom-db-branch-unflag)
@@ -493,6 +549,8 @@ Without a base at point, it asks for one; a new name creates that base."
   "e" #'homeroom-db-branch-extend
   "a" #'homeroom-db-branch-attach
   "s" #'homeroom-db-branch-psql
+  "Q" #'homeroom-db-branch-sqli
+  "b" #'homeroom-db-branch-set-sqli
   "d" #'homeroom-db-branch-flag
   "u" #'homeroom-db-branch-unflag
   "O" #'homeroom-db-branch-flag-orphans
