@@ -89,15 +89,15 @@ develop/master, I'm the only one using it, and every new stack should run on it.
 
 When I ask you to "create a new stack" or "create new worktrees/workspaces":
 
-1. Check that `db-branch-megamerge` contains current trunk (`develop@origin` in api,
-   `master@origin` in vagrant-devenv). After `jj git fetch`, if
-   `jj log -r '<trunk> & ::db-branch-megamerge'` is empty, rebase its stack:
-   `jj rebase -s 'roots(<trunk>..db-branch-megamerge)' -d <trunk>`.
-   On conflicts, stop and tell me; don't resolve them inside the db-branch stack.
-2. Make the change you work from a merge of the revision I named (trunk if I named
-   none) and `db-branch-megamerge`: `jj new <rev> db-branch-megamerge`. In a
+1. After `jj git fetch`, make the change you work from a merge of the revision I named
+   (current trunk if I named none: `develop@origin` in api, `master@origin` in
+   vagrant-devenv) and `db-branch-megamerge`: `jj new <rev> db-branch-megamerge`. In a
    `jj-megamerge` feature, that change is `<feature>-megamerge`, created with
    `jj new <feature>-start db-branch-megamerge -m "megamerge: <feature> + db-branch"`.
+   Don't rebase `db-branch-megamerge` or its stack.
+2. If the merge has conflicts, resolve them yourself in the merge change, without
+   asking me. Keep both sides' intent, and run the specs the conflicted files touch.
+   The resolution lives only in the merge, never in the db-branch stack or a branch.
 3. Put branch commits below that merge (`jj new -A <feature>-start -B <feature>-megamerge`),
    never on it or above it, so pushed branches carry no db-branch commits. Never push the
    merge or any `db-branch-*` bookmark.
