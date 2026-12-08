@@ -80,6 +80,28 @@ megamerge, with the alternative merged in at the top ("Alternative features" in 
 skill), so I can judge it within the whole feature. Don't rewrite or copy the
 main-line stack for it. Don't pick the winner yourself.
 
+## New stacks include db-branch (Homeroom)
+
+In `~/Projects/vagrant-devenv` and its `api` checkouts, both jj repos have a
+`db-branch-megamerge` bookmark: in api, the code that forks a worktree's dev DB from
+db-branch; in vagrant-devenv, the db VM and the `setup.sh` fork. Until it reaches
+develop/master, I'm the only one using it, and every new stack should run on it.
+
+When I ask you to "create a new stack" or "create new worktrees/workspaces":
+
+1. Check that `db-branch-megamerge` contains current trunk (`develop@origin` in api,
+   `master@origin` in vagrant-devenv). After `jj git fetch`, if
+   `jj log -r '<trunk> & ::db-branch-megamerge'` is empty, rebase its stack:
+   `jj rebase -s 'roots(<trunk>..db-branch-megamerge)' -d <trunk>`.
+   On conflicts, stop and tell me; don't resolve them inside the db-branch stack.
+2. Make the change you work from a merge of the revision I named (trunk if I named
+   none) and `db-branch-megamerge`: `jj new <rev> db-branch-megamerge`. In a
+   `jj-megamerge` feature, that change is `<feature>-megamerge`, created with
+   `jj new <feature>-start db-branch-megamerge -m "megamerge: <feature> + db-branch"`.
+3. Put branch commits below that merge (`jj new -A <feature>-start -B <feature>-megamerge`),
+   never on it or above it, so pushed branches carry no db-branch commits. Never push the
+   merge or any `db-branch-*` bookmark.
+
 ## HTTP Tool Preferences
 
 - Prefer `httpie` (`http` command) over `curl` when writing HTTP request examples or commands.
