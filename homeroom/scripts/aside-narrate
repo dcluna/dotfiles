@@ -5,7 +5,9 @@ Usage:
   aside-narrate <run-dir> [cues-file]
 
 Reads <run-dir>/recording.mp4 and writes recording-narrated.mp4 and
-recording-narrated.srt next to it.
+recording-narrated.srt next to it. Pauses where the screen does not change and
+no one speaks are cut down to MAX_PAUSE seconds, so the narrated video is
+shorter than recording.mp4 and its times differ from transcript.log.
 
 Cues are lines of `mm:ss[.s]|text`, in video time. The default cues file is
 <run-dir>/narration.cues. When it does not exist, it is built from the
@@ -15,6 +17,7 @@ run-aside-test-plan), so you can edit it and run this again for a cleaner take.
 Environment:
   VOICE=Samantha  macOS `say` voice
   RATE=185        words per minute
+  MAX_PAUSE=1.5   longest silent, still stretch kept; inf keeps every pause
 """
 import os
 import re
@@ -67,9 +70,53 @@ def read_cues(path):
     return sorted(cues)
 
 
+def frame_rate(video):
+    out = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=r_frame_rate", "-of", "default=nw=1:nk=1", video])
+    num, _, den = out.decode().strip().partition("/")
+    return int(num) / int(den or 1)
+
+
 def duration(path):
     out = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path])
     return float(out)
+
+
+def frozen_spans(video, length):
+    """(start, end) seconds where the screen does not change, from ffmpeg freezedetect."""
+    out = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-i", video, "-an",
+                          "-vf", "freezedetect=n=-60dB:d=1,metadata=mode=print:file=-", "-f", "null", "-"],
+                         capture_output=True, text=True, check=True).stdout
+    starts = [float(x) for x in re.findall(r"freeze_start=([\d.]+)", out)]
+    ends = [float(x) for x in re.findall(r"freeze_end=([\d.]+)", out)]
+    return list(zip(starts, ends + [length]))
+
+
+def pause_cuts(frozen, speech, keep):
+    """Parts of frozen spans with no speech, past the first `keep` seconds of each pause.
+
+    >>> pause_cuts([(0, 10)], [(4, 5)], 1.5)
+    [(1.5, 4), (6.5, 10)]
+    >>> pause_cuts([(2, 3), (10, 20)], [(9, 11)], 1.5)
+    [(12.5, 20)]
+    >>> pause_cuts([(0, 10)], [], float("inf"))
+    []
+    """
+    cuts = []
+    for a, b in frozen:
+        for s, e in speech:
+            if e <= a or s >= b:
+                continue
+            if s - a > keep:
+                cuts.append((a + keep, s))
+            a = max(a, e)
+        if b - a > keep:
+            cuts.append((a + keep, b))
+    return cuts
+
+
+def remap(t, cuts):
+    """Time in the trimmed video of time t in the original."""
+    return t - sum(max(0, min(t, b) - a) for a, b in cuts)
 
 
 def srt_time(seconds):
@@ -78,6 +125,9 @@ def srt_time(seconds):
 
 
 def main():
+    if sys.argv[1:] == ["--test"]:
+        import doctest
+        sys.exit(doctest.testmod().failed)
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     run_dir = os.path.abspath(sys.argv[1])
@@ -102,6 +152,15 @@ def main():
             lengths.append(length)
             prev_end = start + length
 
+        speech = [(s - GAP, s + l + 0.8) for s, l in zip(starts, lengths)]
+        cuts = pause_cuts(frozen_spans(video, video_length), speech, float(os.environ.get("MAX_PAUSE", "1.5")))
+        # On the frame grid, so the frames select drops add up to the time remap removes.
+        fps = frame_rate(video)
+        cuts = [(round(a * fps) / fps, round(b * fps) / fps) for a, b in cuts]
+        original_starts, original_length = starts, video_length
+        starts = [remap(s, cuts) for s in starts]
+        video_length = remap(video_length, cuts)
+
         with open(os.path.join(tmp, "subs.srt"), "w") as srt:
             for index, ((_, text), start, length) in enumerate(zip(cues, starts, lengths)):
                 if index + 1 < len(starts):
@@ -115,7 +174,14 @@ def main():
             args += ["-i", f"clip{index:03d}.aiff"]
         delays = [f"[{i + 1}:a]aresample=48000,adelay={int(s * 1000)}:all=1[a{i}]" for i, s in enumerate(starts)]
         mix = "".join(f"[a{i}]" for i in range(len(cues))) + f"amix=inputs={len(cues)}:normalize=0,apad[aout]"
-        subtitles = f"[0:v]subtitles=subs.srt:force_style='{STYLE}'[vout]"
+        keep = ""
+        if cuts:
+            dropped = "+".join(f"gte(t,{a - 0.5 / fps:.4f})*lt(t,{b - 0.5 / fps:.4f})" for a, b in cuts)
+            removed = "+".join(f"gte(T,{b - 0.5 / fps:.4f})*{b - a:.4f}" for a, b in cuts)
+            # Shift by the cut time before each frame rather than renumbering frames, so
+            # gaps in the recording (capture stalls) stay and the voice stays in sync.
+            keep = f"select='not({dropped})',setpts='PTS-({removed})/TB',"
+        subtitles = f"[0:v]{keep}subtitles=subs.srt:force_style='{STYLE}'[vout]"
         out = os.path.join(run_dir, "recording-narrated.mp4")
         args += ["-filter_complex", ";".join(delays + [mix, subtitles]), "-map", "[vout]", "-map", "[aout]",
                  "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-c:a", "aac", "-b:a", "128k", "-shortest", out]
@@ -124,8 +190,9 @@ def main():
             sys.exit(f"ffmpeg failed: {shlex.join(args)[:300]}...")
         os.replace(os.path.join(tmp, "subs.srt"), os.path.join(run_dir, "recording-narrated.srt"))
 
-    shifted = max(start - at for (at, _), start in zip(cues, starts))
-    print(f"{out} ({len(cues)} cues; the latest cue moved {shifted:.1f}s later to avoid overlap)")
+    shifted = max(start - at for (at, _), start in zip(cues, original_starts))
+    print(f"{out} ({len(cues)} cues; the latest cue moved {shifted:.1f}s later to avoid overlap; "
+          f"{len(cuts)} pauses cut, {original_length:.0f}s -> {video_length:.0f}s)")
 
 
 if __name__ == "__main__":

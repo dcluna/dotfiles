@@ -9,7 +9,7 @@ Turns a Homeroom feature into one browser test plan per persona, runs each plan 
 
 Tools (in `~/ghq/github.com/dcluna/dotfiles/homeroom/scripts`, on PATH through `~/.local/bin`):
 - `run-aside-test-plan <plan.md> [out-dir]` runs a plan, records the agent's tab and builds the narrated video.
-- `aside-narrate <run-dir> [cues]` re-renders the voiceover from edited cues.
+- `aside-narrate <run-dir> [cues]` re-renders the voiceover from edited cues, and cuts pauses where the screen is still and no one speaks down to `MAX_PAUSE` seconds (default 1.5; `MAX_PAUSE=inf` keeps them).
 
 ## Where plans go
 
@@ -27,7 +27,7 @@ Write plans to `$ASIDE_TEST_PLANS_DIR`. If it is unset, ask the user for the dir
 5. **Write the plans.** Start each one from [PLAN-TEMPLATE.md](PLAN-TEMPLATE.md) and keep its fixed sections word for word. Order: log in, setup (as the persona that owns the setting), checks, then a cleanup part that restores every setting the plan changed. Each step gets a `NARRATE:` sentence a person watching would understand. Each Expect line must be checkable on screen.
 6. **Preflight.** Check which branches serve `:8080` and `:3000`, and whether the dump DB has every migration they need. Ask the user before stopping their servers or migrating the dump.
 7. **Run.** `run-aside-test-plan <plan> &`, one plan per call. Plans that don't share setup can run at the same time. Runs take 10–20 min, so run them in the background.
-8. **Polish the video.** Read `narration.cues` beside the transcript. Rewrite cues so they state results ("Refused, naming the existing Camp policy"), not intentions. Merge cues that crowd each other. Run `aside-narrate <run-dir>` again.
+8. **Polish the video.** Read `narration.cues` beside the transcript. Rewrite cues so they state results ("Refused, naming the existing Camp policy"), not intentions. Merge cues that crowd each other. Run `aside-narrate <run-dir>` again. Cues stay in `recording.mp4` time; the narrated video is shorter, so its times don't match the transcript.
 9. **Triage each FAIL.** Find its time in `transcript.log` (times match the silent video) and grab a frame: `ffmpeg -ss <t> -i recording.mp4 -frames:v 1 fail-<step>.png`. Classify it:
    - **Plan bug** (wrong copy, wrong data, ambiguous step): fix the plan. Re-run just the failed parts as `<plan>-rerun.md`: Part 0 login, the setup they need, those parts, cleanup.
    - **App bug**: draft an issue in `.scratch/` per `docs/agents/issue-tracker.md`, with the requirement ID, the quoted screen text, the frame and the video time.
