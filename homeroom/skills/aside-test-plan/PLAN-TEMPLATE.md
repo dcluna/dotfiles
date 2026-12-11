@@ -60,4 +60,4 @@ Expect:
 - <Something visible on screen, with copy quoted from the design.>
 ```
 
-The requirement IDs in the heading link the step back to `<feature>-coverage.md`. The last part is always "Cleanup", which restores every setting the plan changed.
+The requirement IDs in the heading link the step back to `<feature>-coverage.md`. On a stack without a db-branch fork, the last part is "Cleanup", which restores every setting the plan changed. With a fork, leave it out: the fork is reset after the run.
