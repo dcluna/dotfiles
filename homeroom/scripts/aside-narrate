@@ -14,6 +14,10 @@ Cues are lines of `mm:ss[.s]|text`, in video time. The default cues file is
 `NARRATE:` lines the agent printed during the run (narration.tsv, written by
 run-aside-test-plan), so you can edit it and run this again for a cleaner take.
 
+A cues file can also hold `keep mm:ss-mm:ss` lines. Then only those ranges (and
+the speech) stay, which turns a full run into a short demo. Output is named
+after a cues file other than narration.cues: demo.cues writes recording-demo.mp4.
+
 Environment:
   VOICE=Samantha  macOS `say` voice
   RATE=185        words per minute
@@ -59,15 +63,55 @@ def cues_from_tsv(run_dir, cues_path):
     print(f"wrote {len(lines)} cues to {cues_path}")
 
 
+def seconds(stamp):
+    minutes, _, secs = stamp.strip().partition(":")
+    return int(minutes) * 60 + float(secs)
+
+
 def read_cues(path):
-    cues = []
+    """(cues, keeps): cues as (seconds, text), keeps as (start, end) from `keep mm:ss-mm:ss` lines."""
+    cues, keeps = [], []
     for line in open(path):
         if not line.strip() or line.startswith("#"):
             continue
+        if line.startswith("keep "):
+            start, _, end = line[5:].partition("-")
+            keeps.append((seconds(start), seconds(end)))
+            continue
         stamp, _, text = line.rstrip("\n").partition("|")
-        minutes, _, seconds = stamp.strip().partition(":")
-        cues.append((int(minutes) * 60 + float(seconds), text.strip()))
-    return sorted(cues)
+        cues.append((seconds(stamp), text.strip()))
+    return sorted(cues), sorted(keeps)
+
+
+def merged(spans):
+    """Sorted spans with overlaps joined.
+
+    >>> merged([(5, 8), (0, 2), (1, 3), (8, 9)])
+    [(0, 3), (5, 9)]
+    """
+    out = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def outside(spans, length):
+    """The parts of [0, length] that no span covers.
+
+    >>> outside([(2, 4), (3, 6)], 10)
+    [(0, 2), (6, 10)]
+    """
+    gaps, at = [], 0
+    for a, b in merged(spans):
+        if a > at:
+            gaps.append((at, a))
+        at = max(at, b)
+    if at < length:
+        gaps.append((at, length))
+    return gaps
 
 
 def frame_rate(video):
@@ -135,7 +179,9 @@ def main():
     video = os.path.join(run_dir, "recording.mp4")
     if not os.path.exists(cues_path):
         cues_from_tsv(run_dir, cues_path)
-    cues = read_cues(cues_path)
+    cues, keeps = read_cues(cues_path)
+    stem = os.path.splitext(os.path.basename(cues_path))[0]
+    out_name = "recording-narrated" if stem == "narration" else f"recording-{stem}"
     if not cues:
         sys.exit(f"no cues in {cues_path}")
     video_length = duration(video)
@@ -154,6 +200,9 @@ def main():
 
         speech = [(s - GAP, s + l + 0.8) for s, l in zip(starts, lengths)]
         cuts = pause_cuts(frozen_spans(video, video_length), speech, float(os.environ.get("MAX_PAUSE", "1.5")))
+        if keeps:
+            # A demo keeps its ranges, and never cuts a voice clip that runs past one.
+            cuts = merged(cuts + outside(keeps + speech, video_length))
         # On the frame grid, so the frames select drops add up to the time remap removes.
         fps = frame_rate(video)
         cuts = [(round(a * fps) / fps, round(b * fps) / fps) for a, b in cuts]
@@ -182,13 +231,13 @@ def main():
             # gaps in the recording (capture stalls) stay and the voice stays in sync.
             keep = f"select='not({dropped})',setpts='PTS-({removed})/TB',"
         subtitles = f"[0:v]{keep}subtitles=subs.srt:force_style='{STYLE}'[vout]"
-        out = os.path.join(run_dir, "recording-narrated.mp4")
+        out = os.path.join(run_dir, f"{out_name}.mp4")
         args += ["-filter_complex", ";".join(delays + [mix, subtitles]), "-map", "[vout]", "-map", "[aout]",
                  "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-c:a", "aac", "-b:a", "128k", "-shortest", out]
         result = subprocess.run(args, cwd=tmp)
         if result.returncode:
             sys.exit(f"ffmpeg failed: {shlex.join(args)[:300]}...")
-        os.replace(os.path.join(tmp, "subs.srt"), os.path.join(run_dir, "recording-narrated.srt"))
+        os.replace(os.path.join(tmp, "subs.srt"), os.path.join(run_dir, f"{out_name}.srt"))
 
     shifted = max(start - at for (at, _), start in zip(cues, original_starts))
     print(f"{out} ({len(cues)} cues; the latest cue moved {shifted:.1f}s later to avoid overlap; "
