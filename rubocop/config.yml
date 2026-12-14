@@ -84,6 +84,14 @@ CustomCops/NoDirectRecordMutation:
   Include:
     - "spec/**/*_spec.rb"
 
+CustomCops/NoComputedExpectedValue:
+  Enabled: true
+  ReaderMethods:
+    - '_view\z'
+    - '_breakdown\z'
+  Include:
+    - "spec/**/*_spec.rb"
+
 CustomCops/NoDirectFactoryCreate:
   Enabled: true
   AllowedFactories:
