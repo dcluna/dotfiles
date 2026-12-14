@@ -86,9 +86,6 @@ CustomCops/NoDirectRecordMutation:
 
 CustomCops/NoComputedExpectedValue:
   Enabled: true
-  ReaderMethods:
-    - '_view\z'
-    - '_breakdown\z'
   Include:
     - "spec/**/*_spec.rb"
 

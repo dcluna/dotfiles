@@ -1,39 +1,46 @@
 # frozen_string_literal: true
 
 module CustomCops
-  # Flags expected values that a spec computes from the response under test.
+  # Flags expected values that a spec computes instead of stating.
   #
-  # When the expected value divides or rounds a value read back from the
-  # response, a wrong response moves the expectation with it and the
+  # An expected value built with arithmetic on values from the code under
+  # test re-implements that code: when both are wrong in the same way, the
   # example still passes. Assert a literal instead. When a shared example
   # runs for several prices, give each includer a `let` with its value.
   #
-  # A value counts as computed from the response when it reads one of the
-  # `ReaderMethods` (matched as regular expressions against the method
-  # name) and does arithmetic in the same expression or `let`.
+  # The cop looks at the arguments of matchers (`eq`, `include`,
+  # `have_attributes`, `be_within(...).of`, ...). An argument is computed
+  # when it does arithmetic on something other than literals, directly or
+  # through a `let` or a local variable assigned in the same example.
+  # Time arithmetic (`Time.current + 1.day`) and string or array
+  # concatenation with a literal are not flagged.
   #
   # @example Bad
   #   let(:one_class) { (enrollment_view(organizer, enrollment, ["purchaseAmount"])["purchaseAmount"] / 4).ceil(2) }
   #   it { expect(view).to include("refundsTotal" => one_class) }
   #
   # @example Bad
-  #   expect(total).to eq(order_view(order)["total"] / 2)
+  #   expect(order.total).to eq(course.price * 0.9)
   #
   # @example Good
   #   let(:one_class) { 21.25 }
   #   it { expect(view).to include("refundsTotal" => one_class) }
   #
-  # @example Good (read back without arithmetic, e.g. an unchanged value)
-  #   let(:before) { order_view(order)["total"] }
-  #   it { expect(order_view(order)["total"]).to eq(before) }
+  # @example Good
+  #   expect(enrollment.end_date).to eq(Date.current + 7.days)
   #
   class NoComputedExpectedValue < RuboCop::Cop::Base
-    MSG = "Assert a literal expected value. `%<value>s` is computed from the response under test, " \
-      "so it moves with a wrong response."
+    MSG = "Assert a literal expected value. `%<value>s` computes it, " \
+      "which re-implements the code under test."
 
     MATCHERS = %i[eq eql equal include have_attributes match contain_exactly match_array be].freeze
     ARITHMETIC = %i[+ - * / % ** fdiv ceil floor round sum].freeze
-    DEFAULT_READERS = %w[_view\z _breakdown\z].freeze
+    DURATIONS = %i[
+      second seconds minute minutes hour hours day days week weeks fortnight fortnights
+      month months year years ago from_now since until
+    ].freeze
+    CLOCK_RECEIVERS = %i[Time Date DateTime].freeze
+    LITERAL_TYPES = %i[int float rational complex str dstr sym array nil true false].freeze
 
     RESTRICT_ON_SEND = (MATCHERS + [:of]).freeze
 
@@ -48,6 +55,7 @@ module CustomCops
     PATTERN
 
     def on_new_investigation
+      @fixed_lets = fixed_let_names(processed_source.ast)
       @computed_lets = computed_let_names(processed_source.ast)
     end
 
@@ -66,15 +74,36 @@ module CustomCops
     end
 
     def check_expected_value(argument)
-      if computed_from_response?(argument)
+      if computed?(argument)
         add_offense(argument, message: format(MSG, value: argument.source))
         return
       end
 
-      each_node_and_descendant(argument, :send) do |send_node|
-        next unless computed_let_reference?(send_node)
+      each_node_and_descendant(argument) do |reference|
+        next unless computed_reference?(reference)
 
-        add_offense(send_node, message: format(MSG, value: send_node.method_name))
+        add_offense(reference, message: format(MSG, value: reference.source))
+      end
+    end
+
+    def computed_reference?(node)
+      case node.type
+      when :send then node.receiver.nil? && node.arguments.empty? && @computed_lets.include?(node.method_name)
+      when :lvar then computed_local?(node)
+      else false
+      end
+    end
+
+    def fixed_let_names(ast)
+      @fixed_lets = Set.new
+      return @fixed_lets if ast.nil?
+
+      definitions = ast.each_node(:block).filter_map { |block| let_definition(block) { |name, body| [name, body] } }
+      loop do
+        added = definitions.reject { |name, _| @fixed_lets.include?(name) }.select { |_, body| body && fixed?(body) }
+        break @fixed_lets if added.empty?
+
+        @fixed_lets.merge(added.map(&:first))
       end
     end
 
@@ -83,35 +112,78 @@ module CustomCops
 
       ast.each_node(:block).with_object(Set.new) do |block, names|
         let_definition(block) do |name, body|
-          names << name if body && computed_from_response?(body)
+          names << name if body && computed?(body)
         end
       end
     end
 
-    def computed_let_reference?(node)
-      node.receiver.nil? && node.arguments.empty? && @computed_lets.include?(node.method_name)
+    def computed_local?(node)
+      scope = node.each_ancestor(:block, :def, :defs).first
+      return false unless scope
+
+      scope.each_descendant(:lvasgn).any? do |assignment|
+        assignment.name == node.children.first && assignment.expression && computed?(assignment.expression)
+      end
     end
 
-    def computed_from_response?(node)
-      sends = []
-      each_node_and_descendant(node, :send) { |send_node| sends << send_node }
-      sends.any? { |send_node| reader?(send_node) } &&
-        sends.any? { |send_node| ARITHMETIC.include?(send_node.method_name) }
+    def computed?(node)
+      each_node_and_descendant(node).any? { |descendant| computing_arithmetic?(descendant) }
     end
 
-    def reader?(node)
-      reader_patterns.any? { |pattern| pattern.match?(node.method_name.to_s) }
+    def computing_arithmetic?(node)
+      return false unless node.send_type? && ARITHMETIC.include?(node.method_name)
+
+      operands = [node.receiver, *node.arguments].compact
+      return false if operands.empty?
+      return false if operands.all? { |operand| fixed?(operand) }
+      return false if time_arithmetic?(operands)
+      return false if concatenation?(node, operands)
+
+      true
     end
 
-    def reader_patterns
-      @reader_patterns ||= cop_config.fetch("ReaderMethods", DEFAULT_READERS).map { |pattern| Regexp.new(pattern) }
+    def fixed?(node)
+      return true if LITERAL_TYPES.include?(node.type)
+      return node.children.all? { |child| !child.is_a?(RuboCop::AST::Node) || fixed?(child) } if node.begin_type?
+      return false unless node.send_type?
+      return @fixed_lets.include?(node.method_name) if node.receiver.nil? && node.arguments.empty?
+      return node.arguments.all? { |argument| fixed?(argument) } if clock_constant?(node.receiver)
+
+      node.receiver && fixed?(node.receiver) && node.arguments.all? { |argument| fixed?(argument) }
     end
 
-    def each_node_and_descendant(node, type, &block)
+    def clock_constant?(node)
+      return false if node.nil?
+      return CLOCK_RECEIVERS.include?(node.short_name) if node.const_type?
+
+      node.send_type? && node.method?(:zone) && clock_constant?(node.receiver)
+    end
+
+    def time_arithmetic?(operands)
+      operands.any? { |operand| duration?(operand) || clock?(operand) }
+    end
+
+    def duration?(node)
+      node.send_type? && DURATIONS.include?(node.method_name)
+    end
+
+    def clock?(node)
+      return false unless node.send_type?
+
+      receiver = node.receiver
+      receiver&.const_type? && CLOCK_RECEIVERS.include?(receiver.short_name)
+    end
+
+    def concatenation?(node, operands)
+      node.method?(:+) && operands.any? { |operand| %i[str dstr array].include?(operand.type) }
+    end
+
+    def each_node_and_descendant(node, &block)
+      return enum_for(:each_node_and_descendant, node) unless block
       return unless node.is_a?(RuboCop::AST::Node)
 
-      yield node if node.type == type
-      node.each_descendant(type, &block)
+      yield node
+      node.each_descendant(&block)
     end
   end
 end
