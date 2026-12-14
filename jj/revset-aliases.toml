@@ -4,3 +4,7 @@
 "own(x)" = "(::x- & bookmarks())..x"
 "ahead(x)" = "ahead(x, origin)"
 "ahead(x, r)" = "remote_bookmarks(exact:x, exact:r)..bookmarks(exact:x)"
+# usage: work_view(branch_name). Changes specific to that branch
+"work_view(x)" = "work_view(x, develop)"
+"work_view(x, b)" = "work_view(x, develop, origin)"
+"work_view(x, b, r)" = "((remote_bookmarks(exact:b, exact:r)..x)::) & ~immutable()"
