@@ -64,13 +64,35 @@ vagrant ssh -- "cd /vagrant/<api-dir> && direnv exec . bash -lc '\
 
 ### Operators
 
-Default (Tier 1): `arithmetic, comparison, boolean_connector, boolean_literal,
-statement_removal`. For GraphQL mutations/resolvers, which have few
-arithmetic/comparison nodes, add the Tier 2 operators that hit our idioms:
+The operator list comes from a `.mutineer.yml`. Pass `--operators` only when
+no config file in use lists them: the flag replaces the file's list.
 
+Mutineer reads the nearest `.mutineer.yml`, walking up from the current
+directory and stopping at `$HOME`. Inside vagrant, a run from
+`/vagrant/<api-dir>` checks `/vagrant/<api-dir>/.mutineer.yml`, then
+`/vagrant/.mutineer.yml`, then `/`; it never reaches `/home/vagrant`.
+`/vagrant/.mutineer.yml` is a relative link to this repo's `.mutineer.yml`
+(through the `/ghq` mount), which lists every Tier 1 and Tier 2 operator,
+`chain_link` included. A checkout's own `.mutineer.yml` replaces it entirely.
+
+Before a run, find the file in use and whether it lists operators:
+
+```sh
+cd /Users/danielluna/Projects/vagrant-devenv
+for f in <api-dir>/.mutineer.yml .mutineer.yml; do
+  [ -f "$f" ] && { echo "in use: $f"; grep -q '^operators:' "$f" && echo "lists operators" || echo "no operators"; break; }
+done
 ```
---operators arithmetic,comparison,boolean_connector,boolean_literal,statement_removal,return_nil,condition_negation,condition_true,condition_false,negation_removal,safe_navigation
-```
+
+- `in use: .mutineer.yml` with operators (the usual case for a checkout on
+  Ruby < 3.4): pass no `--operators`.
+- A checkout's own file without `operators:` (the in-process setup above),
+  or no file at all: pass the list from this repo's file, read inside
+  vagrant:
+
+  ```
+  --operators $(ruby -ryaml -e 'puts YAML.load_file("/vagrant/.mutineer.yml")["operators"].join(",")')
+  ```
 
 `mutineer --list-operators` prints the full set for the installed version.
 
