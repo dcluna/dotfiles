@@ -19,10 +19,24 @@ the speech) stay, which turns a full run into a short demo. Output is named
 after a cues file other than narration.cues: demo.cues writes recording-demo.mp4.
 
 Environment:
-  VOICE=Samantha  macOS `say` voice
-  RATE=185        words per minute
+  TTS=say         say (macOS voices) or kokoro (local neural voices, sounds more human)
+  VOICE           say: macOS voice, default Samantha ("Ava (Premium)" and other
+                  Premium voices download free in System Settings > Accessibility >
+                  Read & Speak > System voice > Manage Voices)
+                  kokoro: af_heart (default), af_sarah, af_bella, bf_emma, am_michael...;
+                  af_heart+af_sarah blends voices
+  RATE=185        say: words per minute
+  SPEED=1.0       kokoro: speaking speed
+  KOKORO_DIR=~/.local/share/kokoro   holds kokoro-v1.0.onnx and voices-v1.0.bin
   MAX_PAUSE=1.5   longest silent, still stretch kept; inf keeps every pause
+
+Kokoro setup (once; uv fetches the Python packages on each run):
+  mkdir -p ~/.local/share/kokoro && cd ~/.local/share/kokoro
+  for f in kokoro-v1.0.onnx voices-v1.0.bin; do
+    curl -fLO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/$f
+  done
 """
+import json
 import os
 import re
 import shlex
@@ -61,6 +75,39 @@ def cues_from_tsv(run_dir, cues_path):
     with open(cues_path, "w") as f:
         f.write("\n".join(lines) + "\n")
     print(f"wrote {len(lines)} cues to {cues_path}")
+
+
+KOKORO_SCRIPT = """
+import json, sys
+from kokoro_onnx import Kokoro
+import soundfile
+model_dir, voice, speed = sys.argv[1], sys.argv[2], float(sys.argv[3])
+kokoro = Kokoro(f"{model_dir}/kokoro-v1.0.onnx", f"{model_dir}/voices-v1.0.bin")
+if "+" in voice:  # a blend: af_heart+af_sarah averages the two voices
+    names = voice.split("+")
+    voice = sum(kokoro.get_voice_style(name) for name in names) / len(names)
+for text, path in json.load(sys.stdin):
+    audio, rate = kokoro.create(text, voice=voice, speed=speed, lang="en-us")
+    soundfile.write(path, audio, rate)
+"""
+
+
+def speak(texts, tmp):
+    """Write one voice clip per text into tmp and return their paths."""
+    if os.environ.get("TTS", "say") == "kokoro":
+        clips = [os.path.join(tmp, f"clip{index:03d}.wav") for index in range(len(texts))]
+        model_dir = os.path.expanduser(os.environ.get("KOKORO_DIR", "~/.local/share/kokoro"))
+        if not os.path.exists(os.path.join(model_dir, "kokoro-v1.0.onnx")):
+            sys.exit(f"no Kokoro model in {model_dir}; see Kokoro setup in `aside-narrate` with no arguments")
+        # One process for every clip, so the model loads once.
+        subprocess.run(["uv", "run", "-q", "--with", "kokoro-onnx", "--with", "soundfile", "python", "-c", KOKORO_SCRIPT,
+                        model_dir, os.environ.get("VOICE", "af_heart"), os.environ.get("SPEED", "1.0")],
+                       input=json.dumps(list(zip(texts, clips))), text=True, check=True)
+        return clips
+    clips = [os.path.join(tmp, f"clip{index:03d}.aiff") for index in range(len(texts))]
+    for text, clip in zip(texts, clips):
+        subprocess.run(["say", "-v", os.environ.get("VOICE", "Samantha"), "-r", os.environ.get("RATE", "185"), "-o", clip, text], check=True)
+    return clips
 
 
 def seconds(stamp):
@@ -188,9 +235,8 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         starts, lengths, prev_end = [], [], 0.0
-        for index, (at, text) in enumerate(cues):
-            clip = os.path.join(tmp, f"clip{index:03d}.aiff")
-            subprocess.run(["say", "-v", os.environ.get("VOICE", "Samantha"), "-r", os.environ.get("RATE", "185"), "-o", clip, text], check=True)
+        clips = speak([text for _, text in cues], tmp)
+        for (at, _), clip in zip(cues, clips):
             length = duration(clip)
             # Never talk over the previous clip: push this one later instead.
             start = max(at, prev_end + GAP, 0.2)
@@ -220,7 +266,7 @@ def main():
 
         args = ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", video]
         for index in range(len(cues)):
-            args += ["-i", f"clip{index:03d}.aiff"]
+            args += ["-i", clips[index]]
         delays = [f"[{i + 1}:a]aresample=48000,adelay={int(s * 1000)}:all=1[a{i}]" for i, s in enumerate(starts)]
         mix = "".join(f"[a{i}]" for i in range(len(cues))) + f"amix=inputs={len(cues)}:normalize=0,apad[aout]"
         keep = ""
