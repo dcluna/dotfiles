@@ -19,7 +19,7 @@ the speech) stay, which turns a full run into a short demo. Output is named
 after a cues file other than narration.cues: demo.cues writes recording-demo.mp4.
 
 Environment:
-  TTS=say         say (macOS voices) or kokoro (local neural voices, sounds more human)
+  TTS=kokoro      kokoro (local neural voices, sounds more human) or say (macOS voices)
   VOICE           say: macOS voice, default Samantha ("Ava (Premium)" and other
                   Premium voices download free in System Settings > Accessibility >
                   Read & Speak > System voice > Manage Voices)
@@ -94,7 +94,7 @@ for text, path in json.load(sys.stdin):
 
 def speak(texts, tmp):
     """Write one voice clip per text into tmp and return their paths."""
-    if os.environ.get("TTS", "say") == "kokoro":
+    if os.environ.get("TTS", "kokoro") == "kokoro":
         clips = [os.path.join(tmp, f"clip{index:03d}.wav") for index in range(len(texts))]
         model_dir = os.path.expanduser(os.environ.get("KOKORO_DIR", "~/.local/share/kokoro"))
         if not os.path.exists(os.path.join(model_dir, "kokoro-v1.0.onnx")):
