@@ -64,6 +64,9 @@ Supporting another harness means writing another one of these."
   "Where agent sessions run, so they pick up that folder's CLAUDE.md and memory."
   :type 'directory)
 
+(defvar factory-header-functions nil
+  "Called with a ticket name; strings they return join the thread's header line.")
+
 (defface factory-agent '((t :inherit shadow :extend t))
   "Text written by the agent.")
 
@@ -379,6 +382,9 @@ isn't signed by you; it's shown read-only and dropped on save."
 
 (defun factory--header-line ()
   (concat " " (factory--ticket factory--dir) " · " factory--status
+          (mapconcat (lambda (s) (concat " · " s))
+                     (delq nil (mapcar (lambda (f) (funcall f (factory--ticket factory--dir)))
+                                       factory-header-functions)))
           (when factory--agent-changed
             (propertize " · agent updated: save, then revert to merge" 'face 'warning))))
 
@@ -640,7 +646,8 @@ PROMPT goes in as claude's command-line argument, not as keystrokes."
 (defvar-keymap factory-inbox-mode-map
   "RET" #'factory-inbox-open
   "d" #'factory-inbox-review-draft
-  "s" #'factory-inbox-start-agent)
+  "s" #'factory-inbox-start-agent
+  "t" #'factory-triage)
 
 (define-derived-mode factory-inbox-mode tabulated-list-mode "Factory-Inbox"
   "Tickets and the agent items waiting on you."
@@ -658,6 +665,8 @@ PROMPT goes in as claude's command-line argument, not as keystrokes."
     (factory--inbox-refresh)
     (tabulated-list-print)
     (pop-to-buffer-same-window (current-buffer))))
+
+(autoload 'factory-triage "factory-triage" nil t)
 
 (provide 'factory)
 ;;; factory.el ends here

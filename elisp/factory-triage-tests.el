@@ -1,0 +1,99 @@
+;;; factory-triage-tests.el --- Tests for factory-triage.el  -*- lexical-binding: t; -*-
+
+;; emacs --batch -L elisp -l elisp/factory-triage-tests.el -f ert-run-tests-batch-and-exit
+
+(require 'ert)
+(require 'factory-triage)
+
+(defun factory-triage-test--record (id title desc)
+  `((id . ,(concat "rec" id))
+    (fields (fldhgRd5K80aIvxTw . ,(format "[%s] %s" id title))
+            (fld8J2OACjkyPSSZ8 . ,desc)
+            (fldOhw1lA3pVHzZCm . "Bug"))))
+
+(defmacro factory-triage-test--with-db (&rest body)
+  (declare (indent 0))
+  `(let* ((home (make-temp-file "ft" t))
+          (factory-triage-file (expand-file-name "db.eld" home))
+          (factory-root (file-name-as-directory (expand-file-name "root" home)))
+          (factory-triage--db nil))
+     (unwind-protect (progn ,@body) (delete-directory home t))))
+
+(ert-deftest factory-triage-test-only-changed-tickets-need-grading ()
+  (factory-triage-test--with-db
+    (should (equal (factory-triage--merge (list (factory-triage-test--record "T1" "Crash" "boom")
+                                                (factory-triage-test--record "T2" "Slow" "meh"))
+                                          t)
+                   '("T1" "T2")))
+    (should (factory-triage--stale-p "T1"))
+    (dolist (g (factory-triage--parse "[{\"id\":\"T1\",\"priority\":2,\"drive\":\"high\",\"risk\":\"low\",\"reward\":\"medium\",\"action\":\"deep\",\"reason\":\"x\"}]" '("T1")))
+      (factory-triage--put (car g) :grades (plist-put (cdr g) :hash (factory-triage--get (car g) :hash))))
+    (should-not (factory-triage--stale-p "T1"))
+    (factory-triage--merge (list (factory-triage-test--record "T1" "Crash" "boom, again")) t)
+    (should (factory-triage--stale-p "T1"))
+    ;; T2 left the view.
+    (should-not (factory-triage--get "T2" :in-view))))
+
+(ert-deftest factory-triage-test-parse-drops-bad-entries ()
+  (let* ((wrapped (json-serialize
+                   `((result . ,(concat "Here:\n```json\n"
+                                        "[{\"id\":\"T1\",\"priority\":1,\"drive\":\"high\",\"risk\":\"extreme\",\"reward\":\"low\",\"action\":\"deep\",\"reason\":\"a\\nb\"},"
+                                        "{\"id\":\"T9\",\"priority\":1},"
+                                        "{\"id\":\"T2\",\"priority\":7}]\n```")))))
+         (grades (factory-triage--parse wrapped '("T1" "T2"))))
+    (should (equal (mapcar #'car grades) '("T1")))
+    (should (equal (plist-get (cdar grades) :risk) nil))
+    (should (equal (plist-get (cdar grades) :reason) "a b"))))
+
+(ert-deftest factory-triage-test-prompt-truncates-description ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T1" "Big" (make-string 5000 ?x))))
+    (let ((prompt (factory-triage--prompt '("T1"))))
+      (should (string-prefix-p factory-triage--rubric prompt))
+      (should (< (length prompt) (+ (length factory-triage--rubric) factory-triage--desc-max 200))))))
+
+(ert-deftest factory-triage-test-ret-opens-thread-or-reasons ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T1" "A" "")
+                                 (factory-triage-test--record "T2" "B" ""))
+                           t)
+    (make-directory (expand-file-name "T1" factory-root) t)
+    (let (opened)
+      (cl-letf (((symbol-function 'factory-thread) (lambda (dir) (push (list 'thread dir) opened)))
+                ((symbol-function 'factory-triage-reasons) (lambda () (push 'reasons opened))))
+        (with-temp-buffer
+          (factory-triage-mode)
+          (factory-triage--refresh)
+          (tabulated-list-print)
+          (dolist (id '("T1" "T2"))
+            (goto-char (point-min))
+            (search-forward id)
+            (factory-triage-open))))
+      (should (equal (nreverse opened)
+                     (list (list 'thread (expand-file-name "T1" factory-root)) 'reasons))))))
+
+(ert-deftest factory-triage-test-hides-parked-and-suggested-park ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (mapcar (lambda (id) (factory-triage-test--record id id "")) '("T1" "T2" "T3")) t)
+    (factory-triage--put "T2" :parked t)
+    (factory-triage--put "T3" :grades '(:priority 4 :action "close"))
+    (with-temp-buffer
+      (factory-triage-mode)
+      (should (equal (mapcar #'car (factory-triage--visible)) '("T1")))
+      (setq factory-triage--show-hidden t)
+      (should (equal (length (factory-triage--visible)) 3))
+      (setq factory-triage--only '("T2"))
+      (should (equal (mapcar #'car (factory-triage--visible)) '("T2"))))))
+
+(ert-deftest factory-triage-test-deep-sends-only-validated-ids ()
+  (factory-triage-test--with-db
+    (let (started)
+      (let ((factory-start-function (lambda (_dir name prompt) (setq started (list name prompt)) nil)))
+        (should-error (factory-triage-deep '("T1" "T2; rm -rf ~")) :type 'user-error)
+        (should-not started)
+        (factory-triage-deep '("T1" "T2")))
+      (should (string-prefix-p "intake-" (car started)))
+      (should (equal (cadr started) (factory-triage--deep-prompt '("T1" "T2"))))
+      (should (factory-triage--get "T1" :deep)))))
+
+;;; factory-triage-tests.el ends here
