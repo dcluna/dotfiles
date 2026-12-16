@@ -555,8 +555,14 @@ Constraints as your instructions."
   (interactive)
   (factory-thread (tabulated-list-get-id)))
 
+(defun factory-inbox-review-draft ()
+  "Review the drafted brief on this line."
+  (interactive)
+  (factory-review-draft (tabulated-list-get-id)))
+
 (defvar-keymap factory-inbox-mode-map
-  "RET" #'factory-inbox-open)
+  "RET" #'factory-inbox-open
+  "d" #'factory-inbox-review-draft)
 
 (define-derived-mode factory-inbox-mode tabulated-list-mode "Factory-Inbox"
   "Tickets and the agent items waiting on you."
