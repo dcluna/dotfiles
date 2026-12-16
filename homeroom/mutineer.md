@@ -14,12 +14,22 @@ Upstream docs: https://davidteren.github.io/mutineer/ (agent loop:
 `~/ghq/github.com/davidteren/mutineer` (check out the tag that matches
 `Gemfile.lock` before you read it — `main` documents features we don't have).
 
-## Prerequisites
+## Pick the mode
 
-- Ruby >= 3.4 (Mutineer's own requirement). The branch must have `ruby "3.4.x"`
-  in the Gemfile and `mutineer` in the `:test` group. If `bin/bundle exec
-  mutineer --version` fails, stop and tell the user; do not install Ruby or
-  gems on the host.
+Mutineer itself needs Ruby >= 3.4. Check the checkout's `Gemfile.lock`:
+
+| `Gemfile.lock` | Mode | Section |
+|---|---|---|
+| has `mutineer (` (app on Ruby >= 3.4) | in-process (`--rails`), the default | "How to run" |
+| no `mutineer`, app on Ruby < 3.4 | external (`--test-command`) | "Apps on Ruby < 3.4" |
+
+Never install Ruby or gems on the host. Never add `mutineer` to the Gemfile of
+an app on Ruby < 3.4 — its `required_ruby_version` makes the bundle fail.
+
+## Prerequisites (in-process mode)
+
+- `bin/bundle exec mutineer --version` works inside vagrant. If it fails,
+  stop and tell the user.
 - `.mutineer.yml` at the api root sets `rails: true`, `framework: rspec`,
   `timeout: 60` and requires `spec/mutineer/marshal_load_keywords.rb`. Do not
   remove that require (see "Known problems").
@@ -95,6 +105,79 @@ done
   ```
 
 `mutineer --list-operators` prints the full set for the installed version.
+
+## Apps on Ruby < 3.4 (external mode)
+
+Upstream: https://github.com/davidteren/mutineer#apps-on-ruby--34. Mutineer
+runs on Ruby 3.4.11 (installed in the VM by rbenv), and runs the specs as a
+**subprocess on the app's own Ruby** via `--test-command`. It edits the
+source file in place for each mutant and restores it afterwards.
+
+One-time setup inside vagrant (Mutineer as a global gem of Ruby 3.4.11, not
+in the app's bundle):
+
+```sh
+vagrant ssh -- "rbenv versions --bare | grep -qx 3.4.11 || rbenv install 3.4.11; \
+  RBENV_VERSION=3.4.11 gem list -i mutineer -v 1.6.0 || RBENV_VERSION=3.4.11 gem install mutineer -v 1.6.0"
+```
+
+Per checkout, keep Mutineer's lock files out of git without touching the
+committed `.gitignore`:
+
+```sh
+exclude="$(git rev-parse --git-common-dir)/info/exclude"
+grep -qx '.mutineer/' "$exclude" 2>/dev/null || echo '.mutineer/' >> "$exclude"
+```
+
+Run:
+
+```sh
+cd /Users/danielluna/Projects/vagrant-devenv
+vagrant ssh -- "cd /vagrant/<api-dir> && direnv exec . bash -lc '\
+  RBENV_VERSION=3.4.11 RAILS_ENV=test mutineer run \
+    app/graphql/app2/student/mutations/student_toggle_log_entry_pin.rb \
+    --test app/graphql/app2/student/specs/student_toggle_log_entry_pin_spec.rb \
+    --framework rspec \
+    --test-command \"bin/bundle exec rspec %{files}\" \
+    --threshold 90 --format json --output tmp/mutineer/run.json'" \
+  > /tmp/claude-files/mutineer.log 2>&1
+```
+
+- `RBENV_VERSION=3.4.11` selects Ruby for the **Mutineer** process only.
+  Mutineer unsets `RBENV_VERSION`, `BUNDLE_*`, `GEM_*` and `RUBY*` in the
+  child and puts the rbenv shims first, so `bin/bundle` resolves the app's
+  `.ruby-version`. Use `bin/bundle` (relative path — there is no shell, so
+  no `KEY=val` prefixes and no `&&` inside `--test-command`).
+- `%{files}` is required; it expands to the `--test` paths.
+- Do not pass `--rails`, `--boot`, `--daemon`, `--jobs` or
+  `--strategy redefine`: they are rejected or forced off on this path. If a
+  `.mutineer.yml` with `rails: true` exists, the run exits 2 — this mode is
+  for checkouts without one.
+- `--timeout` is ignored: Mutineer times the unmutated run first and derives
+  the per-mutant limit from it.
+- Mutineer sets `DISABLE_SPRING=1` for the child, so the Spring/`mutex_m`
+  boot problem does not apply here.
+- Before the mutants, Mutineer runs the unmutated specs (smoke check) and
+  stops if they are not green. A `RubyVersionMismatch` in that check means
+  the child picked up Ruby 3.4.11 — report it; don't work around it with a
+  wrapper without asking.
+- After the run, `git status` must show the source file unchanged. If a run
+  was killed mid-mutant, the next run restores the leftovers; tell the user
+  if the file is still mutated.
+
+What changes in the results:
+
+- **Slow:** the app boots for every mutant (full Rails + spec run per mutant,
+  tens of seconds each). Mutate one file at a time.
+- **No coverage narrowing:** every mutant runs every `--test` file, and there
+  is no `no_coverage` bucket — an uncovered line counts as a survivor. Pass
+  only the specs for the file you mutate.
+- **Upper-bound score:** an infrastructure failure in the child (DB down,
+  boot error) is scored as a kill. Read the log for boot errors before you
+  trust a high score, and never compare this score or a baseline from it
+  with an in-process (`--rails`) run.
+- The Rails 6.1 `Marshal.load` shim is not needed: Mutineer does not boot
+  Rails in its own process here.
 
 ## Agent loop
 
