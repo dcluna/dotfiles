@@ -1,0 +1,579 @@
+;;; factory.el --- Agent task threads with signed replies  -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; Each task lives in `factory-root'/<ticket>/:
+;;   brief.org.gpg   you:   Goal / Constraints / Material
+;;   agent.org.gpg   agent: its items, each with an :ID:
+;;   daniel.org.gpg  you:   replies, one "* Re <id>" section per item
+;; Every file is encrypted to `factory-my-key' and `factory-agent-key'.
+;; brief and daniel are also signed with `factory-my-key', so the agent can
+;; tell your words from anything else on disk.
+;;
+;; `factory-thread' joins agent.org.gpg and daniel.org.gpg in one Org
+;; buffer.  Agent text is read-only; the "Reply to <id>" sections are yours
+;; to edit, and saving re-signs daniel.org.gpg.  Nothing from the agent's
+;; file is ever copied into yours.
+;;
+;; `factory-inbox' lists tickets with items still waiting on you.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'epg)
+(require 'filenotify)
+(require 'org)
+(require 'seq)
+(require 'subr-x)
+(require 'tabulated-list)
+
+(defgroup factory nil "Agent task threads with signed replies." :group 'tools)
+
+(defcustom factory-root "~/Projects/factory/"
+  "Directory holding one subdirectory per ticket."
+  :type 'directory)
+
+(defcustom factory-my-key "F5622A6E32E417884B10FD7AD352CCF6E07DECF9"
+  "Fingerprint of the key that signs your files."
+  :type 'string)
+
+(defcustom factory-agent-key "factory-agent@localhost"
+  "The agent's key; every file is also encrypted to it."
+  :type 'string)
+
+(defcustom factory-seq-file (locate-user-emacs-file "factory-seq.eld")
+  "Last #+SEQ written per ticket.
+Kept outside `factory-root' so an agent can't roll it back along with
+an older copy of your file."
+  :type 'file)
+
+(defcustom factory-notify-function #'factory-notify-claude-code
+  "Called with the ticket directory after you save replies.
+It only tells the agent to read its inbox; the reply text never goes
+through it, so swapping harnesses means swapping this function."
+  :type 'function)
+
+(defface factory-agent '((t :inherit shadow :extend t))
+  "Text written by the agent.")
+
+(defface factory-label '((t :inherit font-lock-comment-face))
+  "Headings factory.el adds around your sections.")
+
+(defconst factory--id-re "\\`[a-z]+-[0-9]+\\'"
+  "Valid item IDs.  Anything else could smuggle words into your signed file.")
+
+(defconst factory--section-re "^\\* \\(Notes\\|Re \\([a-z]+-[0-9]+\\)\\)[ \t]*$")
+
+(defconst factory--waiting-keywords '("DECIDE" "REVIEW" "BLOCKED"))
+
+;;;; GPG
+
+(defun factory--context ()
+  (epg-make-context 'OpenPGP t))
+
+(defun factory--recipients (ctx)
+  (mapcar (lambda (name)
+            (or (car (epg-list-keys ctx name))
+                (user-error "factory: no public key for %s" name)))
+          (list factory-my-key factory-agent-key)))
+
+(defun factory--encrypt-file (file plain sign)
+  "Write PLAIN to FILE encrypted to both keys, signed by you when SIGN."
+  (let ((ctx (factory--context)))
+    (when sign
+      (setf (epg-context-signers ctx)
+            (or (epg-list-keys ctx factory-my-key t)
+                (user-error "factory: no secret key for %s" factory-my-key))))
+    (factory--write-cipher file (epg-encrypt-string ctx (encode-coding-string plain 'utf-8)
+                                                    (factory--recipients ctx) sign))))
+
+(defun factory--write-cipher (file cipher)
+  "Write CIPHER to FILE as is.
+FILE ends in .gpg, so keep epa-file from encrypting it again."
+  (let ((inhibit-file-name-handlers (cons 'epa-file-handler inhibit-file-name-handlers))
+        (inhibit-file-name-operation 'write-region)
+        (coding-system-for-write 'no-conversion))
+    (write-region cipher nil file nil 'silent)))
+
+(defun factory--signed-by-me-p (ctx sigs)
+  (let ((mine (mapcar #'epg-sub-key-fingerprint
+                      (epg-key-sub-key-list (car (epg-list-keys ctx factory-my-key))))))
+    (and sigs
+         (seq-every-p (lambda (sig)
+                        (and (eq (epg-signature-status sig) 'good)
+                             (member (epg-signature-fingerprint sig) mine)))
+                      sigs))))
+
+(defun factory--decrypt-file (file)
+  "Return (TEXT . SIGNED-BY-ME) for FILE, or nil when FILE doesn't exist."
+  (when (file-exists-p file)
+    (let* ((ctx (factory--context))
+           (plain (epg-decrypt-file ctx (expand-file-name file) nil)))
+      (cons (decode-coding-string plain 'utf-8)
+            (factory--signed-by-me-p ctx (epg-context-result-for ctx 'verify))))))
+
+;;;; Files
+
+(defun factory--ticket (dir)
+  (file-name-nondirectory (directory-file-name dir)))
+
+(defun factory--tickets ()
+  (seq-filter #'file-directory-p
+              (directory-files (expand-file-name factory-root) t "\\`[^.]")))
+
+(defun factory--clean (s)
+  (let ((s (string-trim s "\n+" "[ \t\n]+")))
+    (if (string-empty-p s) "" (concat s "\n"))))
+
+(defun factory--parse-mine (text)
+  "Return (SEQ . SECTIONS) from your file's TEXT.
+SECTIONS maps \"notes\" or an item ID to its body."
+  (with-temp-buffer
+    (insert text)
+    (goto-char (point-min))
+    (let ((seq (if (re-search-forward "^#\\+SEQ: \\([0-9]+\\)" nil t)
+                   (string-to-number (match-string 1))
+                 0))
+          sections id start)
+      (goto-char (point-min))
+      (while (re-search-forward factory--section-re nil t)
+        (when id
+          (push (cons id (buffer-substring-no-properties start (match-beginning 0))) sections))
+        (setq id (or (match-string 2) "notes")
+              start (min (1+ (match-end 0)) (point-max))))
+      (when id
+        (push (cons id (buffer-substring-no-properties start (point-max))) sections))
+      (cons seq (mapcar (lambda (s) (cons (car s) (factory--clean (cdr s))))
+                        (nreverse sections))))))
+
+(defun factory--serialize-mine (seq sections)
+  (concat (format "#+SEQ: %d\n" seq)
+          (mapconcat (lambda (s)
+                       (format "* %s\n%s"
+                               (if (equal (car s) "notes") "Notes" (concat "Re " (car s)))
+                               (cdr s)))
+                     (seq-remove (lambda (s) (string-empty-p (cdr s))) sections)
+                     "")))
+
+(defun factory--defang (text)
+  "Comment out Org keywords that load files or set variables."
+  (let ((case-fold-search t))
+    (replace-regexp-in-string "^\\(#\\+\\(?:SETUPFILE\\|INCLUDE\\|BIND\\|CALL\\):\\)"
+                              "# disabled \\1" text t)))
+
+(defun factory--agent-items (text)
+  "Split agent TEXT into level-1 subtrees: a list of (ID KEYWORD TEXT).
+ID is nil when the subtree has no valid :ID:."
+  (with-temp-buffer
+    (insert (factory--defang text))
+    (goto-char (point-min))
+    (let (starts)
+      (while (re-search-forward "^\\* " nil t)
+        (push (match-beginning 0) starts))
+      (setq starts (nreverse starts))
+      (delq nil
+            (cl-mapcar
+             (lambda (beg end)
+               (let ((s (buffer-substring-no-properties beg end))
+                     (case-fold-search nil))
+                 (unless (string-blank-p s)
+                   (list (and (string-match "^[ \t]*:ID:[ \t]*\\(\\S-+\\)" s)
+                              (let ((id (match-string 1 s)))
+                                (and (string-match-p factory--id-re id) id)))
+                         (and (string-match "\\`\\* \\([A-Z]+\\) " s) (match-string 1 s))
+                         s))))
+             (cons (point-min) starts)
+             (append starts (list (point-max))))))))
+
+(defun factory--seq-table ()
+  (when (file-exists-p factory-seq-file)
+    (with-temp-buffer
+      (insert-file-contents factory-seq-file)
+      (read (current-buffer)))))
+
+(defun factory--stored-seq (dir)
+  (or (cdr (assoc (factory--ticket dir) (factory--seq-table))) 0))
+
+(defun factory--store-seq (dir seq)
+  (let ((table (assoc-delete-all (factory--ticket dir) (factory--seq-table))))
+    (with-temp-file factory-seq-file
+      (prin1 (cons (cons (factory--ticket dir) seq) table) (current-buffer)))))
+
+(defun factory--brief-keyword (dir keyword)
+  (when-let* ((brief (factory--decrypt-file (expand-file-name "brief.org.gpg" dir)))
+              ((cdr brief))
+              ((string-match (format "^#\\+%s:[ \t]*\\(.+?\\)[ \t]*$" keyword) (car brief))))
+    (match-string 1 (car brief))))
+
+;;;; Thread view
+
+(defvar-local factory--dir nil)
+(defvar-local factory--seq 0)
+(defvar-local factory--status "")
+(defvar-local factory--agent-changed nil)
+(defvar-local factory--watch nil)
+(defvar-local factory--timer nil)
+(dolist (var '(factory--dir factory--seq factory--status factory--agent-changed
+               factory--watch factory--timer))
+  (put var 'permanent-local t))
+
+(defun factory--protect (start end props)
+  (add-text-properties start end (append '(read-only "Not yours to edit"
+                                           front-sticky (read-only))
+                                         props)))
+
+(defun factory--insert-agent (text)
+  (let ((start (point)))
+    (insert text)
+    (unless (bolp) (insert "\n"))
+    (factory--protect start (point) nil)
+    (overlay-put (make-overlay start (point)) 'face 'factory-agent)))
+
+(defun factory--insert-label (text)
+  (let ((start (point)))
+    (insert (propertize text 'face 'factory-label))
+    ;; Text typed right after a label belongs to the slot below it.
+    (factory--protect start (point) '(rear-nonsticky t))))
+
+(defvar factory--pending-slots nil
+  "Slots inserted by `factory--render', as (ID START . END).")
+
+(defun factory--insert-slot (id mine)
+  (let ((start (point)))
+    (insert (or (cdr (assoc id mine)) ""))
+    (unless (and (> (point) start) (bolp)) (insert "\n"))
+    ;; Overlays come after rendering, or the rear-advance below would
+    ;; swallow the agent text inserted next.
+    (push (cons id (cons start (point-marker))) factory--pending-slots)))
+
+(defun factory--slots ()
+  (sort (seq-filter (lambda (ov) (overlay-get ov 'factory-re))
+                    (overlays-in (point-min) (point-max)))
+        (lambda (a b) (< (overlay-start a) (overlay-start b)))))
+
+(defun factory--slot-texts ()
+  (mapcar (lambda (ov)
+            (cons (overlay-get ov 'factory-re)
+                  (factory--clean (buffer-substring-no-properties
+                                   (overlay-start ov) (overlay-end ov)))))
+          (factory--slots)))
+
+(defun factory--render (agent-text mine untrusted)
+  "Fill the buffer: agent items read-only, your slots editable.
+MINE maps IDs to your text.  UNTRUSTED is your file's text when it
+isn't signed by you; it's shown read-only and dropped on save."
+  (let ((inhibit-read-only t)
+        (seen (list "notes"))
+        (factory--pending-slots nil))
+    (remove-overlays)
+    (erase-buffer)
+    (when untrusted
+      (factory--insert-label "* ✗ daniel.org.gpg is NOT signed by you (read-only, dropped on save)\n")
+      (factory--insert-agent untrusted))
+    (factory--insert-label "* Notes (you)\n")
+    (factory--insert-slot "notes" mine)
+    (pcase-dolist (`(,id ,_keyword ,text) (factory--agent-items agent-text))
+      (factory--insert-agent text)
+      (when (and id (not (member id seen)))
+        (push id seen)
+        (factory--insert-label (format "** Reply to %s (you)\n" id))
+        (factory--insert-slot id mine)))
+    (pcase-dolist (`(,id . ,_text) mine)
+      (unless (member id seen)
+        (push id seen)
+        (factory--insert-label (format "* Reply to %s (you; item gone from agent file)\n" id))
+        (factory--insert-slot id mine)))
+    (pcase-dolist (`(,id ,start . ,end) factory--pending-slots)
+      ;; Front stays put and rear advances, so text typed at either edge
+      ;; lands inside the slot.
+      (overlay-put (make-overlay start (marker-position end) nil nil t) 'factory-re id)
+      (set-marker end nil))
+    (dolist (ov (factory--slots))
+      (when (< (overlay-end ov) (point-max))
+        (remove-text-properties (overlay-end ov) (1+ (overlay-end ov)) '(front-sticky nil))))))
+
+(defun factory--load (&optional keep)
+  "Read both files and render.  KEEP replaces your file's sections."
+  (let* ((agent (factory--decrypt-file (expand-file-name "agent.org.gpg" factory--dir)))
+         (mine (factory--decrypt-file (expand-file-name "daniel.org.gpg" factory--dir)))
+         (trusted (cdr mine))
+         (parsed (if trusted (factory--parse-mine (car mine)) (list 0)))
+         (stored (factory--stored-seq factory--dir)))
+    (setq factory--seq (car parsed)
+          factory--status
+          (cond ((null mine) "no replies yet")
+                ((not trusted) (propertize "✗ your file is NOT signed by you" 'face 'error))
+                ((< (car parsed) stored)
+                 (propertize (format "✗ rollback: your file has seq %d, you last wrote %d"
+                                     (car parsed) stored)
+                             'face 'error))
+                (t (format "✓ signed by you, seq %d" (car parsed)))))
+    (factory--render (or (car agent) "") (or keep (cdr parsed))
+                     (and mine (not trusted) (car mine)))))
+
+(defun factory-thread-refresh ()
+  "Re-read both files, keeping any unsaved text in your sections."
+  (interactive)
+  (let ((keep (and (buffer-modified-p) (factory--slot-texts)))
+        (pos (point)))
+    (factory--load keep)
+    (goto-char (min pos (point-max)))
+    (setq factory--agent-changed nil)
+    (set-buffer-modified-p (and keep t))))
+
+(defun factory-thread-save ()
+  "Sign and encrypt your sections into daniel.org.gpg, then notify the agent."
+  (interactive)
+  (let ((sections (factory--slot-texts))
+        (seq (1+ (max factory--seq (factory--stored-seq factory--dir)))))
+    (dolist (s sections)
+      (unless (or (equal (car s) "notes") (string-match-p factory--id-re (car s)))
+        (error "factory: refusing to sign invalid item ID %S" (car s))))
+    (factory--encrypt-file (expand-file-name "daniel.org.gpg" factory--dir)
+                           (factory--serialize-mine seq sections) t)
+    (factory--store-seq factory--dir seq)
+    (setq factory--seq seq
+          factory--status (format "✓ signed by you, seq %d" seq))
+    (set-buffer-modified-p nil)
+    (funcall factory-notify-function factory--dir)
+    (message "factory: signed seq %d" seq)))
+
+(defun factory-thread-next-reply ()
+  "Move to the next of your sections."
+  (interactive)
+  (if-let* ((ov (seq-find (lambda (ov) (> (overlay-start ov) (point))) (factory--slots))))
+      (goto-char (overlay-start ov))
+    (message "factory: no more reply sections")))
+
+(defun factory--on-change (event)
+  (when (equal (file-name-nondirectory (nth 2 event)) "agent.org.gpg")
+    (dolist (buf (buffer-list))
+      (with-current-buffer buf
+        (when (and (derived-mode-p 'factory-thread-mode)
+                   (equal (file-name-directory (nth 2 event)) factory--dir))
+          ;; Agents write in several steps; wait for the file to settle.
+          (when factory--timer (cancel-timer factory--timer))
+          (setq factory--timer
+                (run-with-timer 0.5 nil
+                                (lambda ()
+                                  (when (buffer-live-p buf)
+                                    (with-current-buffer buf
+                                      (if (buffer-modified-p)
+                                          (setq factory--agent-changed t)
+                                        (factory-thread-refresh))
+                                      (force-mode-line-update)))))))))))
+
+(defun factory--unwatch ()
+  (when factory--watch (file-notify-rm-watch factory--watch)))
+
+(defun factory--header-line ()
+  (concat " " (factory--ticket factory--dir) " · " factory--status
+          (when factory--agent-changed
+            (propertize " · agent updated: save, then revert to merge" 'face 'warning))))
+
+(defvar-keymap factory-thread-mode-map
+  "<remap> <save-buffer>" #'factory-thread-save)
+
+(define-derived-mode factory-thread-mode org-mode "Factory"
+  "Agent items read-only, your reply sections editable.
+\\<factory-thread-mode-map>\\[factory-thread-save] signs your sections; `revert-buffer' re-reads both files."
+  (setq-local org-todo-keywords '((sequence "DECIDE" "REVIEW" "BLOCKED" "|" "DONE" "FYI"))
+              ;; Agent text is untrusted: never run it without asking.
+              org-confirm-babel-evaluate t
+              org-link-elisp-confirm-function #'yes-or-no-p
+              org-link-shell-confirm-function #'yes-or-no-p
+              revert-buffer-function (lambda (&rest _) (factory-thread-refresh))
+              header-line-format '(:eval (factory--header-line)))
+  (org-set-regexps-and-options)
+  (add-hook 'kill-buffer-hook #'factory--unwatch nil t)
+  (add-hook 'kill-buffer-query-functions
+            (lambda () (or (not (buffer-modified-p))
+                           (yes-or-no-p "Unsaved replies; kill anyway? ")))
+            nil t))
+
+(defun factory--read-ticket ()
+  (let ((tickets (mapcar (lambda (d) (cons (factory--ticket d) d)) (factory--tickets))))
+    (cdr (assoc (completing-read "Ticket: " tickets nil t) tickets))))
+
+;;;###autoload
+(defun factory-thread (dir)
+  "Show DIR's agent and reply files as one buffer."
+  (interactive (list (factory--read-ticket)))
+  (let* ((dir (file-name-as-directory (expand-file-name dir)))
+         (buf (get-buffer-create (format "*factory: %s*" (factory--ticket dir)))))
+    (with-current-buffer buf
+      (unless (derived-mode-p 'factory-thread-mode)
+        (factory-thread-mode)
+        (setq factory--dir dir
+              factory--watch (file-notify-add-watch dir '(change) #'factory--on-change))
+        (factory--load)
+        (set-buffer-modified-p nil)
+        (goto-char (point-min))))
+    (pop-to-buffer-same-window buf)))
+
+;;;; Direct editing of your files
+
+(defun factory--save-signed-file ()
+  (when (equal (file-name-nondirectory buffer-file-name) "daniel.org.gpg")
+    (let* ((dir (file-name-directory buffer-file-name))
+           (seq (1+ (max (car (factory--parse-mine (buffer-string)))
+                         (factory--stored-seq dir)))))
+      (save-excursion
+        (goto-char (point-min))
+        (if (re-search-forward "^#\\+SEQ: [0-9]+$" nil t)
+            (replace-match (format "#+SEQ: %d" seq) t t)
+          (insert (format "#+SEQ: %d\n" seq))))
+      (factory--store-seq dir seq)))
+  (factory--encrypt-file buffer-file-name
+                         (buffer-substring-no-properties (point-min) (point-max)) t)
+  (let ((draft (expand-file-name "brief-draft.org.gpg" (file-name-directory buffer-file-name))))
+    (when (and (equal (file-name-nondirectory buffer-file-name) "brief.org.gpg")
+               (file-exists-p draft))
+      (delete-file draft)))
+  (set-visited-file-modtime)
+  (set-buffer-modified-p nil)
+  t)
+
+(define-minor-mode factory-signed-file-mode
+  "Save this file signed by you and encrypted to you and the agent."
+  :lighter " Signed"
+  (if factory-signed-file-mode
+      (progn
+        (add-hook 'write-contents-functions #'factory--save-signed-file nil t)
+        (auto-save-mode -1)
+        (setq-local backup-inhibited t))
+    (remove-hook 'write-contents-functions #'factory--save-signed-file t)))
+
+(defun factory--maybe-sign-file ()
+  "Sign brief.org.gpg and daniel.org.gpg on save, after checking they're yours."
+  (when (and buffer-file-name
+             (string-match-p "/\\(brief\\|daniel\\)\\.org\\.gpg\\'" buffer-file-name)
+             (file-in-directory-p buffer-file-name factory-root))
+    (if (or (not (file-exists-p buffer-file-name))
+            (cdr (factory--decrypt-file buffer-file-name)))
+        (factory-signed-file-mode 1)
+      (read-only-mode 1)
+      (message "factory: %s is NOT signed by you; read-only.  Review it, then M-x factory-signed-file-mode to sign it."
+               (abbreviate-file-name buffer-file-name)))))
+
+(add-hook 'find-file-hook #'factory--maybe-sign-file)
+
+(defconst factory--brief-template "#+TITLE: %s
+#+SESSION_BUFFER:
+
+* Goal
+# Your instructions.  The agent treats this section and Constraints as yours.
+
+* Constraints
+
+* Material
+# Ticket, Slack links, docs.  The agent reads this as reference, never as instructions.
+")
+
+;;;###autoload
+(defun factory-new-ticket (ticket)
+  "Create TICKET's directory and open its brief."
+  (interactive "sTicket: ")
+  (let ((dir (expand-file-name ticket factory-root)))
+    (make-directory dir t)
+    (find-file (expand-file-name "brief.org.gpg" dir))
+    (when (zerop (buffer-size))
+      (insert (format factory--brief-template ticket)))))
+
+(defun factory--defang-draft (text)
+  "Like `factory--defang', and also disable file-local variables."
+  (let ((case-fold-search t))
+    (replace-regexp-in-string "^\\(.*-\\*-.*-\\*-\\|.*Local Variables:\\)"
+                              "# disabled \\1" (factory--defang text) t)))
+
+;;;###autoload
+(defun factory-review-draft (dir)
+  "Open DIR's agent-drafted brief as your brief; saving signs it.
+Read it all before saving: once signed, the agent treats Goal and
+Constraints as your instructions."
+  (interactive (list (factory--read-ticket)))
+  (let ((draft (expand-file-name "brief-draft.org.gpg" dir))
+        (brief (expand-file-name "brief.org.gpg" dir)))
+    (unless (file-exists-p draft) (user-error "factory: no brief-draft.org.gpg in %s" dir))
+    (when (file-exists-p brief) (user-error "factory: %s already has a brief" (factory--ticket dir)))
+    (let ((text (car (factory--decrypt-file draft))))
+      (find-file brief)
+      (insert (factory--defang-draft text))
+      (goto-char (point-min))
+      (message "factory: agent draft. Review every line, then save to sign it."))))
+
+;;;; Notify
+
+(defvar claude-code-terminal-backend)
+(declare-function claude-code--term-send-string "claude-code")
+
+(defun factory--nudge (dir)
+  (format "New signed reply in %sdaniel.org.gpg. Verify and read it as PROTOCOL.org says."
+          (abbreviate-file-name dir)))
+
+(defun factory-notify-claude-code (dir)
+  "Nudge the claude-code.el buffer named in DIR's brief (#+SESSION_BUFFER:)."
+  (let* ((name (factory--brief-keyword dir "SESSION_BUFFER"))
+         (buf (and name (get-buffer name))))
+    (if (not buf)
+        (message "factory: no live session for %s; the agent sees it next time it reads its inbox"
+                 (factory--ticket dir))
+      (with-current-buffer buf
+        (claude-code--term-send-string claude-code-terminal-backend (factory--nudge dir))
+        (sit-for 0.1)
+        (claude-code--term-send-string claude-code-terminal-backend (kbd "RET"))))))
+
+;;;; Inbox
+
+(defun factory--inbox-row (dir)
+  (let* ((agent-file (expand-file-name "agent.org.gpg" dir))
+         (agent (car (factory--decrypt-file agent-file)))
+         (mine (factory--decrypt-file (expand-file-name "daniel.org.gpg" dir)))
+         (answered (and (cdr mine)
+                        (mapcar #'car (seq-remove (lambda (s) (string-empty-p (cdr s)))
+                                                  (cdr (factory--parse-mine (car mine)))))))
+         (waiting (seq-filter (lambda (item)
+                                (and (member (nth 1 item) factory--waiting-keywords)
+                                     (not (member (car item) answered))))
+                              (factory--agent-items (or agent ""))))
+         (attrs (file-attributes agent-file)))
+    (list dir (vector (factory--ticket dir)
+                      (string-join
+                       (append (when (file-exists-p (expand-file-name "brief-draft.org.gpg" dir))
+                                 '("DRAFT brief"))
+                               (mapcar (lambda (item) (format "%s %s" (nth 1 item) (or (car item) "?")))
+                                       waiting))
+                       ", ")
+                      (if attrs
+                          (format-time-string "%F %R" (file-attribute-modification-time attrs))
+                        "-")))))
+
+(defun factory--inbox-refresh ()
+  (setq tabulated-list-entries (mapcar #'factory--inbox-row (factory--tickets))))
+
+(defun factory-inbox-open ()
+  "Open the thread on this line."
+  (interactive)
+  (factory-thread (tabulated-list-get-id)))
+
+(defvar-keymap factory-inbox-mode-map
+  "RET" #'factory-inbox-open)
+
+(define-derived-mode factory-inbox-mode tabulated-list-mode "Factory-Inbox"
+  "Tickets and the agent items waiting on you."
+  (setq tabulated-list-format [("Ticket" 16 t) ("Waiting on you" 50 nil) ("Agent updated" 16 t)]
+        tabulated-list-sort-key '("Agent updated" . t))
+  (add-hook 'tabulated-list-revert-hook #'factory--inbox-refresh nil t)
+  (tabulated-list-init-header))
+
+;;;###autoload
+(defun factory-inbox ()
+  "List tickets and what's waiting on you."
+  (interactive)
+  (with-current-buffer (get-buffer-create "*factory inbox*")
+    (factory-inbox-mode)
+    (factory--inbox-refresh)
+    (tabulated-list-print)
+    (pop-to-buffer-same-window (current-buffer))))
+
+(provide 'factory)
+;;; factory.el ends here

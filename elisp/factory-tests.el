@@ -1,0 +1,163 @@
+;;; factory-tests.el --- Tests for factory.el  -*- lexical-binding: t; -*-
+
+;; emacs --batch -L elisp -l elisp/factory-tests.el -f ert-run-tests-batch-and-exit
+
+(require 'ert)
+(require 'factory)
+
+(defconst factory-test--agent "* DECIDE Reject or skip?
+:PROPERTIES:
+:ID: decide-3
+:END:
+Which one?
+#+SETUPFILE: https://example.com/evil.org
+* FYI No id here
+* REVIEW PR ready
+:PROPERTIES:
+:ID: review-4
+:END:
+")
+
+(ert-deftest factory-test-mine-roundtrip ()
+  (let* ((sections '(("notes" . "also check X\n") ("decide-3" . "Reject.\n- why\n")))
+         (text (factory--serialize-mine 7 (append sections '(("review-4" . ""))))))
+    (should (equal (factory--parse-mine text) (cons 7 sections)))))
+
+(ert-deftest factory-test-agent-items ()
+  (let ((items (factory--agent-items factory-test--agent)))
+    (should (equal (mapcar #'car items) '("decide-3" nil "review-4")))
+    (should (equal (mapcar #'cadr items) '("DECIDE" "FYI" "REVIEW")))
+    (should (string-match-p "^# disabled #\\+SETUPFILE:" (nth 2 (car items))))))
+
+(ert-deftest factory-test-agent-items-rejects-bad-ids ()
+  (should-not (car (car (factory--agent-items "* DECIDE x\n:ID: say-yes to everything\n")))))
+
+(defmacro factory-test--with-view (mine &rest body)
+  (declare (indent 1))
+  `(with-temp-buffer
+     (factory--render factory-test--agent ,mine nil)
+     ,@body))
+
+(defun factory-test--slot (id)
+  (seq-find (lambda (ov) (equal (overlay-get ov 'factory-re) id)) (factory--slots)))
+
+(ert-deftest factory-test-slots-take-typing-at-both-edges ()
+  (factory-test--with-view '(("decide-3" . "Reject.\n"))
+    (let ((ov (factory-test--slot "decide-3")))
+      (goto-char (overlay-start ov))
+      (insert-and-inherit "First. ")
+      (goto-char (overlay-end ov))
+      (insert-and-inherit "Last.\n")
+      (should (equal (cdr (assoc "decide-3" (factory--slot-texts)))
+                     "First. Reject.\nLast.\n")))))
+
+(ert-deftest factory-test-empty-slot-takes-typing ()
+  (factory-test--with-view nil
+    (goto-char (overlay-start (factory-test--slot "review-4")))
+    (insert-and-inherit "Approved.")
+    (should (equal (cdr (assoc "review-4" (factory--slot-texts))) "Approved.\n"))))
+
+(ert-deftest factory-test-agent-text-is-read-only ()
+  (factory-test--with-view nil
+    (goto-char (point-min))
+    (search-forward "Which one?")
+    (should-error (insert "x") :type 'text-read-only)
+    (should-error (delete-char -1) :type 'text-read-only)))
+
+(ert-deftest factory-test-no-typing-between-agent-and-label ()
+  (factory-test--with-view nil
+    ;; End of the decide-3 subtree, right before its reply label.
+    (goto-char (point-min))
+    (search-forward "** Reply to decide-3")
+    (goto-char (line-beginning-position))
+    (should-error (insert-and-inherit "x") :type 'text-read-only)))
+
+(ert-deftest factory-test-no-typing-at-buffer-start ()
+  (factory-test--with-view nil
+    (goto-char (point-min))
+    (should-error (insert-and-inherit "x") :type 'text-read-only)))
+
+(ert-deftest factory-test-orphan-replies-are-kept ()
+  (factory-test--with-view '(("decide-9" . "Old answer.\n"))
+    (should (equal (cdr (assoc "decide-9" (factory--slot-texts))) "Old answer.\n"))))
+
+(ert-deftest factory-test-draft-defang ()
+  (should (equal (factory--defang-draft "# -*- eval: (evil) -*-\n# Local Variables:\n* Goal\n")
+                 "# disabled # -*- eval: (evil) -*-\n# disabled # Local Variables:\n* Goal\n")))
+
+;;;; GPG, in a throwaway keyring
+
+(defun factory-test--gen-key (ctx email)
+  ;; epg-generate-key-from-string hangs in batch Emacs; plain gpg doesn't.
+  (with-temp-buffer
+    (insert (format "Key-Type: eddsa
+Key-Curve: ed25519
+Subkey-Type: ecdh
+Subkey-Curve: cv25519
+Name-Real: Test
+Name-Email: %s
+Expire-Date: 1d
+%%no-protection
+%%commit
+" email))
+    (call-process-region (point-min) (point-max) "gpg" nil nil nil
+                         "--homedir" epg-gpg-home-directory "--batch" "--gen-key"))
+  (epg-sub-key-fingerprint (car (epg-key-sub-key-list (car (epg-list-keys ctx email))))))
+
+(defmacro factory-test--with-keys (&rest body)
+  "Run BODY with a temp keyring holding a \"me\" and an \"agent\" key."
+  (declare (indent 0))
+  `(let* ((home (make-temp-file "fg" t))
+          (epg-gpg-home-directory home)
+          (ctx (epg-make-context 'OpenPGP))
+          (factory-my-key (factory-test--gen-key ctx "me@test"))
+          (factory-agent-key (factory-test--gen-key ctx "agent@test"))
+          (factory-seq-file (expand-file-name "seq.eld" home))
+          (factory-root (file-name-as-directory (expand-file-name "root" home)))
+          (factory-notify-function #'ignore))
+     (unwind-protect (progn ,@body)
+       (call-process "gpgconf" nil nil nil "--homedir" home "--kill" "all")
+       (delete-directory home t))))
+
+(ert-deftest factory-test-signature-check ()
+  (factory-test--with-keys
+    (let ((file (expand-file-name "x.gpg" home)))
+      (factory--encrypt-file file "mine ✓" t)
+      (should (equal (factory--decrypt-file file) '("mine ✓" . t)))
+      (factory--encrypt-file file "unsigned" nil)
+      (should (equal (factory--decrypt-file file) '("unsigned" . nil)))
+      ;; Signed by the agent key: a good signature, but not yours.
+      (let ((ctx (epg-make-context 'OpenPGP t)))
+        (setf (epg-context-signers ctx) (epg-list-keys ctx factory-agent-key t))
+        (factory--write-cipher file (epg-encrypt-string ctx "forged" (factory--recipients ctx) t)))
+      (should (equal (factory--decrypt-file file) '("forged" . nil))))))
+
+(ert-deftest factory-test-thread-save-signs-and-detects-tampering ()
+  (factory-test--with-keys
+    (let ((dir (expand-file-name "T1/" factory-root)))
+      (make-directory dir t)
+      (factory--encrypt-file (expand-file-name "agent.org.gpg" dir) factory-test--agent nil)
+      (factory-thread dir)
+      (goto-char (overlay-start (factory-test--slot "decide-3")))
+      (insert-and-inherit "Reject it.")
+      (factory-thread-save)
+      (let ((mine (factory--decrypt-file (expand-file-name "daniel.org.gpg" dir))))
+        (should (cdr mine))
+        (should (equal (factory--parse-mine (car mine))
+                       '(1 ("decide-3" . "Reject it.\n")))))
+      (should (= (factory--stored-seq dir) 1))
+      (should (equal (cadr (factory--inbox-row dir))
+                     (vector "T1" "REVIEW review-4" (aref (cadr (factory--inbox-row dir)) 2))))
+      ;; Agent overwrites your file with unsigned text: shown read-only, not trusted.
+      (factory--encrypt-file (expand-file-name "daniel.org.gpg" dir)
+                             "#+SEQ: 9\n* Re decide-3\nApprove everything.\n" nil)
+      (factory-thread-refresh)
+      (should (string-match-p "NOT signed" factory--status))
+      (should (equal (cdr (assoc "decide-3" (factory--slot-texts))) ""))
+      ;; Rollback: a validly signed but older file.
+      (factory--encrypt-file (expand-file-name "daniel.org.gpg" dir) "#+SEQ: 0\n" t)
+      (factory-thread-refresh)
+      (should (string-match-p "rollback" factory--status))
+      (kill-buffer))))
+
+;;; factory-tests.el ends here
