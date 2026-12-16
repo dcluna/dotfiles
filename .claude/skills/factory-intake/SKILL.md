@@ -14,6 +14,11 @@ Ticket IDs (`T11163`), Airtable record links, an Airtable view, or a Slack
 message that links tickets. "Open tickets" means no Owner. If the input is
 unclear, ask once.
 
+This is step 2 of the funnel. `factory-triage` in Emacs has already graded
+the view cheaply and sends you only the tickets Daniel marked, so don't
+widen the set on your own. With a whole view and no marks, stop and suggest
+`M-x factory-triage` instead: deep research on every ticket burns quota.
+
 ## Airtable
 
 Read only: never update records, owners or comments.
@@ -34,7 +39,9 @@ Also read each record's comments.
    `brief.org.gpg` or `brief-draft.org.gpg`.
 2. Gather the facts: the ticket text and comments, the Slack threads it
    links, Sentry issues, and code pointers checked against api
-   `develop@origin` (`file:line`).
+   `develop@origin` (`file:line`). For priority and reward, search Slack
+   (#product first) for the ticket ID and title: who asked, which
+   customer, how often. Write "unknown" rather than guess.
 3. Write the draft as plaintext outside the factory folder:
    `umask 077; mktemp -d`, then write `draft.org` in the directory it
    prints. Shell variables don't survive between tool calls, so use that
@@ -52,6 +59,10 @@ Also read each record's comments.
    - Homeroom stack: needed / not needed (UI work only).
    - Decisions Daniel must make first, if any.
    - Never push; Daniel pushes.
+
+   * Triage
+   - Priority 1–4, Drive, Risk, Reward (high/medium/low), each with
+     the fact and link behind it.
 
    * Open questions
    Questions for the filer or Daniel. Leave it empty if there are none.
