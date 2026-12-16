@@ -23,6 +23,32 @@ Mutineer itself needs Ruby >= 3.4. Check the checkout's `Gemfile.lock`:
 | has `mutineer (` (app on Ruby >= 3.4) | in-process (`--rails`), the default | "How to run" |
 | no `mutineer`, app on Ruby < 3.4 | external (`--test-command`) | "Apps on Ruby < 3.4" |
 
+### Concerns: methods in an `included do` block
+
+In-process mode cannot load a mutant of a method defined inside an `included`
+or `prepended` block, under `--strategy reload` or `redefine`: the block does
+not run again in a class that already includes the concern. Mutineer reports
+those mutants as `unplaceable` and leaves them out of the score; only
+`--test-command` runs them (Mutineer CHANGELOG, #256). Methods in the concern's
+module body are fine in-process. Example:
+`App2::Enrollment::Mutations::Shared::EnrollmentUpsert` defines all its
+methods in `included do`, so an in-process run on it skipped 19 of 33 mutants.
+
+Split the run by source file:
+
+1. Run every source in-process, as in "How to run".
+2. Collect the files that have `unplaceable[]` entries
+   (`jq -r '[.unplaceable[].file] | unique[]' tmp/mutineer/run.json`), or find
+   them up front with `rg -n '^\s*(included|prepended) do' <file>`.
+3. Run only those files again in external mode ("Apps on Ruby < 3.4"), with
+   their specs and a separate `--output`.
+4. Report the two scores separately. The external score is an upper bound and
+   does not merge with the in-process one.
+
+The split is per file, not per mutant: `--only` takes one subject, and there
+is no flag that runs a list of mutant ids. A file with methods both inside and
+outside the block runs whole in step 3.
+
 Never install Ruby or gems on the host. Never add `mutineer` to the Gemfile of
 an app on Ruby < 3.4 — its `required_ruby_version` makes the bundle fail.
 
@@ -151,8 +177,13 @@ vagrant ssh -- "cd /vagrant/<api-dir> && direnv exec . bash -lc '\
 - `%{files}` is required; it expands to the `--test` paths.
 - Do not pass `--rails`, `--boot`, `--daemon`, `--jobs` or
   `--strategy redefine`: they are rejected or forced off on this path. If a
-  `.mutineer.yml` with `rails: true` exists, the run exits 2 — this mode is
-  for checkouts without one.
+  `.mutineer.yml` with `rails: true` exists, the run exits 2 (Mutineer has no
+  flag to override the file). In a checkout on Ruby >= 3.4 (the "Concerns"
+  split above), move it aside for the run and put it back afterwards, from an
+  empty scratch change so no snapshot records the move:
+  `mv .mutineer.yml .mutineer.yml.off; <run>; mv .mutineer.yml.off .mutineer.yml`.
+  There the app's own bundle has Mutineer, so run `bin/bundle exec mutineer`
+  without `RBENV_VERSION=3.4.11`.
 - `--timeout` is ignored: Mutineer times the unmutated run first and derives
   the per-mutant limit from it.
 - Mutineer sets `DISABLE_SPRING=1` for the child, so the Spring/`mutex_m`
@@ -207,6 +238,7 @@ Read the other buckets before writing specs:
 | `no_coverage` | no `--test` file reaches the line | add a spec or pass the right `--test` |
 | `no_verdict` / `summary.errored` | harness failure | fix the harness, do not write specs |
 | `ran_at_load` | class-body/initializer code | out of score; ignore |
+| `unplaceable` | the strategy cannot load the mutant (a method in a concern's `included` block) | re-run those files with `--test-command`, do not write specs |
 | `ignored` | suppressed equivalent mutants | nothing |
 
 ### Exit codes
