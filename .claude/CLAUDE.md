@@ -80,27 +80,35 @@ megamerge, with the alternative merged in at the top ("Alternative features" in 
 skill), so I can judge it within the whole feature. Don't rewrite or copy the
 main-line stack for it. Don't pick the winner yourself.
 
-## New stacks include db-branch (Homeroom)
+## New stacks include db-branch and mutineer (Homeroom)
 
 In `~/Projects/vagrant-devenv` and its `api` checkouts, both jj repos have a
 `db-branch-megamerge` bookmark: in api, the code that forks a worktree's dev DB from
 db-branch; in vagrant-devenv, the db VM and the `setup.sh` fork. Until it reaches
 develop/master, I'm the only one using it, and every new stack should run on it.
 
+The api repo also has a `mutineer` bookmark (PR homeroom/api#5139): Mutineer for
+mutation testing, on Ruby 3.4 so it can use Spring and fork mode. The team hasn't
+accepted the dependency, but I use it everywhere, so every new api stack runs on it
+too. It's api-only; vagrant-devenv stacks merge db-branch alone.
+
 When I ask you to "create a new stack" or "create new worktrees/workspaces":
 
 1. After `jj git fetch`, make the change you work from a merge of the revision I named
    (current trunk if I named none: `develop@origin` in api, `master@origin` in
-   vagrant-devenv) and `db-branch-megamerge`: `jj new <rev> db-branch-megamerge`. In a
-   `jj-megamerge` feature, that change is `<feature>-megamerge`, created with
-   `jj new <feature>-start db-branch-megamerge -m "megamerge: <feature> + db-branch"`.
-   Don't rebase `db-branch-megamerge` or its stack.
+   vagrant-devenv), `db-branch-megamerge` and, in api, `mutineer`:
+   `jj new <rev> db-branch-megamerge mutineer`. In a `jj-megamerge` feature, that change
+   is `<feature>-megamerge`, created with
+   `jj new <feature>-start db-branch-megamerge mutineer -m "megamerge: <feature> + db-branch + mutineer"`
+   (drop `mutineer` and `+ mutineer` in vagrant-devenv).
+   Don't rebase `db-branch-megamerge`, `mutineer` or their stacks.
 2. If the merge has conflicts, resolve them yourself in the merge change, without
    asking me. Keep both sides' intent, and run the specs the conflicted files touch.
-   The resolution lives only in the merge, never in the db-branch stack or a branch.
+   The resolution lives only in the merge, never in the db-branch or mutineer stack or
+   a branch.
 3. Put branch commits below that merge (`jj new -A <feature>-start -B <feature>-megamerge`),
-   never on it or above it, so pushed branches carry no db-branch commits. Never push the
-   merge or any `db-branch-*` bookmark.
+   never on it or above it, so pushed branches carry no db-branch or mutineer commits.
+   Never push the merge, any `db-branch-*` bookmark, or `mutineer` from a stack.
 
 ## HTTP Tool Preferences
 
