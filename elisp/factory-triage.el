@@ -102,8 +102,8 @@ Tickets, one JSON object per line:
 ;;;; Step 0: Airtable
 
 (defun factory-triage--token ()
-  (or (auth-source-pick-first-password :host "api.airtable.com")
-      (user-error "factory: add \"machine api.airtable.com password <PAT>\" to auth-source (read-only PAT)")))
+  (or (auth-source-pick-first-password :host '("api.airtable.com" "airtable.com"))
+      (user-error "factory: no airtable.com entry in auth-source; add one with a personal access token")))
 
 (defun factory-triage--get-page (params)
   (let* ((url-request-extra-headers `(("Authorization" . ,(concat "Bearer " (factory-triage--token)))))
@@ -113,7 +113,10 @@ Tickets, one JSON object per line:
     (unwind-protect
         (with-current-buffer buf
           (unless (eql url-http-response-status 200)
-            (error "factory: Airtable answered %s" url-http-response-status))
+            (error "factory: Airtable answered %s%s" url-http-response-status
+                   (if (memq url-http-response-status '(401 403))
+                       "; the auth-source entry needs a personal access token (pat...) with data.records:read on this base"
+                     "")))
           (json-parse-string (decode-coding-string
                               (buffer-substring-no-properties url-http-end-of-headers (point-max))
                               'utf-8)
