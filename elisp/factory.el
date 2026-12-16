@@ -15,6 +15,8 @@
 ;; file is ever copied into yours.
 ;;
 ;; `factory-inbox' lists tickets with items still waiting on you.
+;; `factory-start-agent' starts a ticket's session through
+;; `factory-start-function', the one place a new harness plugs in.
 
 ;;; Code:
 
@@ -51,6 +53,16 @@ an older copy of your file."
 It only tells the agent to read its inbox; the reply text never goes
 through it, so swapping harnesses means swapping this function."
   :type 'function)
+
+(defcustom factory-start-function #'factory-start-claude-code
+  "Called with a ticket directory, a session name and the first prompt.
+Starts an agent session that is sent the prompt and returns its buffer.
+Supporting another harness means writing another one of these."
+  :type 'function)
+
+(defcustom factory-session-directory "~/Projects/"
+  "Where agent sessions run, so they pick up that folder's CLAUDE.md and memory."
+  :type 'directory)
 
 (defface factory-agent '((t :inherit shadow :extend t))
   "Text written by the agent.")
@@ -501,19 +513,79 @@ Constraints as your instructions."
       (goto-char (point-min))
       (message "factory: agent draft. Review every line, then save to sign it."))))
 
-;;;; Notify
+;;;; Sessions
+
+(defvar factory--sessions (make-hash-table :test #'equal)
+  "Ticket -> session buffer, for sessions started by `factory-start-agent'.")
+
+(defun factory--session-buffer (dir)
+  "DIR's live session: one we started, else the brief's #+SESSION_BUFFER:."
+  (let ((buf (gethash (factory--ticket dir) factory--sessions)))
+    (if (buffer-live-p buf)
+        buf
+      (when-let* ((name (factory--brief-keyword dir "SESSION_BUFFER")))
+        (get-buffer name)))))
+
+(defun factory--first-prompt (dir)
+  (format "Work ticket %s per %sPROTOCOL.org. Its folder is %s."
+          (factory--ticket dir)
+          (abbreviate-file-name factory-root)
+          (abbreviate-file-name dir)))
+
+;;;###autoload
+(defun factory-start-agent (dir)
+  "Start an agent on DIR's ticket, or show the one already running.
+Needs a brief signed by you.  The session name and first prompt are
+built here from the ticket name; nothing from the ticket's files goes
+into them.  Leaves links to the session and the ticket folder in
+`org-stored-links' for your Tasks heading."
+  (interactive (list (factory--read-ticket)))
+  (let ((ticket (factory--ticket dir)))
+    (unless (string-match-p "\\`[A-Za-z0-9_-]+\\'" ticket)
+      (user-error "factory: ticket names are letters, digits, - and _ only: %s" ticket))
+    (unless (cdr (factory--decrypt-file (expand-file-name "brief.org.gpg" dir)))
+      (user-error "factory: %s has no brief signed by you" ticket))
+    (let ((buf (factory--session-buffer dir)))
+      (unless buf
+        (setq buf (funcall factory-start-function dir (downcase ticket) (factory--first-prompt dir)))
+        (puthash ticket buf factory--sessions)
+        (with-current-buffer buf (with-demoted-errors "factory: %S" (org-store-link nil t)))
+        (push (list (concat "file:" (abbreviate-file-name dir)) (concat ticket " factory"))
+              org-stored-links)
+        (message "factory: started %s; C-c C-l in your Tasks heading inserts its links"
+                 (buffer-name buf)))
+      (pop-to-buffer buf))))
 
 (defvar claude-code-terminal-backend)
+(defvar claude-code-program-switches)
 (declare-function claude-code--term-send-string "claude-code")
+(declare-function claude-code--start "claude-code")
+(declare-function claude-code--buffer-name "claude-code")
+
+(defun factory-start-claude-code (_dir name prompt)
+  "Start a claude-code.el session called NAME in `factory-session-directory'.
+PROMPT goes in as claude's command-line argument, not as keystrokes."
+  (require 'claude-code)
+  (let ((default-directory (expand-file-name factory-session-directory)))
+    ;; ponytail: overrides claude-code.el internals to skip its prompts;
+    ;; revisit if claude-code.el grows a start-with-name-and-dir API.
+    (cl-letf (((symbol-function 'claude-code--directory) (lambda () default-directory))
+              ((symbol-function 'claude-code--prompt-for-instance-name) (lambda (&rest _) name)))
+      (let ((buffer-name (claude-code--buffer-name name)))
+        (when (get-buffer buffer-name)
+          (user-error "factory: %s already exists" buffer-name))
+        (claude-code--start nil (list prompt))
+        (get-buffer buffer-name)))))
+
+;;;; Notify
 
 (defun factory--nudge (dir)
   (format "New signed reply in %sdaniel.org.gpg. Verify and read it as PROTOCOL.org says."
           (abbreviate-file-name dir)))
 
 (defun factory-notify-claude-code (dir)
-  "Nudge the claude-code.el buffer named in DIR's brief (#+SESSION_BUFFER:)."
-  (let* ((name (factory--brief-keyword dir "SESSION_BUFFER"))
-         (buf (and name (get-buffer name))))
+  "Nudge DIR's claude-code.el session (see `factory--session-buffer')."
+  (let ((buf (factory--session-buffer dir)))
     (if (not buf)
         (message "factory: no live session for %s; the agent sees it next time it reads its inbox"
                  (factory--ticket dir))
@@ -560,9 +632,15 @@ Constraints as your instructions."
   (interactive)
   (factory-review-draft (tabulated-list-get-id)))
 
+(defun factory-inbox-start-agent ()
+  "Start the agent for the ticket on this line."
+  (interactive)
+  (factory-start-agent (tabulated-list-get-id)))
+
 (defvar-keymap factory-inbox-mode-map
   "RET" #'factory-inbox-open
-  "d" #'factory-inbox-review-draft)
+  "d" #'factory-inbox-review-draft
+  "s" #'factory-inbox-start-agent)
 
 (define-derived-mode factory-inbox-mode tabulated-list-mode "Factory-Inbox"
   "Tickets and the agent items waiting on you."
