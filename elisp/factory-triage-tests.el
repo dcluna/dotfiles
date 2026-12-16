@@ -96,4 +96,44 @@
       (should (equal (cadr started) (factory-triage--deep-prompt '("T1" "T2"))))
       (should (factory-triage--get "T1" :deep)))))
 
+;;;; Keys
+
+(defun factory-triage-test--help-text ()
+  (factory-help)
+  (prog1 (with-current-buffer "*factory keys*" (buffer-string))
+    (kill-buffer "*factory keys*")))
+
+(ert-deftest factory-triage-test-help-lists-keys ()
+  (factory-triage-test--with-db
+    (with-temp-buffer
+      (factory-triage-mode)
+      (let ((help (factory-triage-test--help-text)))
+        (should (string-match-p "^RET +factory-triage-open +Open this ticket's factory thread" help))
+        (should (string-match-p "^t +factory-triage-tickets" help))
+        (should (string-match-p "^\\? +factory-help" help))))))
+
+;; Needs Spacemacs' evil packages; run with
+;;   FACTORY_EVIL_PATH="dir1:dir2:..." emacs --batch ...
+(ert-deftest factory-triage-test-evilified-keys ()
+  (skip-unless (getenv "FACTORY_EVIL_PATH"))
+  (defvar dotspacemacs-leader-key "SPC")
+  (defvar dotspacemacs-emacs-leader-key "M-m")
+  (dolist (dir (split-string (getenv "FACTORY_EVIL_PATH") ":" t))
+    (add-to-list 'load-path dir))
+  (require 'evil)
+  (require 'evil-evilified-state)
+  (evil-mode 1)
+  (factory-triage-test--with-db
+    (with-temp-buffer
+      (factory-triage-mode)
+      (should (eq evil-state 'evilified))
+      (should (eq (key-binding "j") 'evil-next-visual-line))
+      (should (eq (key-binding "t") 'factory-triage-tickets))
+      (should (eq (key-binding "D") 'factory-triage-deep-marked))
+      (should (eq (key-binding "?") 'factory-help))
+      (should (eq (key-binding "gr") 'revert-buffer))
+      (let ((help (factory-triage-test--help-text)))
+        (should (string-match-p "^g r +revert-buffer +Refresh the table" help))
+        (should (string-match-p "^j +evil-next-visual-line" help))))))
+
 ;;; factory-triage-tests.el ends here

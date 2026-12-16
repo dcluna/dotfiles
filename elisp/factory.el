@@ -647,7 +647,8 @@ PROMPT goes in as claude's command-line argument, not as keystrokes."
   "RET" #'factory-inbox-open
   "d" #'factory-inbox-review-draft
   "s" #'factory-inbox-start-agent
-  "t" #'factory-triage)
+  "t" #'factory-triage
+  "?" #'factory-help)
 
 (define-derived-mode factory-inbox-mode tabulated-list-mode "Factory-Inbox"
   "Tickets and the agent items waiting on you."
@@ -667,6 +668,44 @@ PROMPT goes in as claude's command-line argument, not as keystrokes."
     (pop-to-buffer-same-window (current-buffer))))
 
 (autoload 'factory-triage "factory-triage" nil t)
+
+;;;; Keys
+
+(defconst factory--help-extras
+  '((revert-buffer . "Refresh the table.") (tabulated-list-sort) (evil-next-visual-line)
+    (evil-previous-visual-line) (next-line) (previous-line) (evil-goto-first-line)
+    (evil-goto-line) (evil-search-forward) (quit-window))
+  "Commands from parent and evil maps worth listing too, when bound.
+Each is (COMMAND . DESCRIPTION); a nil DESCRIPTION uses the docstring.")
+
+(defun factory-help ()
+  "List the keys this buffer answers to, as they are bound right now."
+  (interactive)
+  (let ((map (copy-keymap (symbol-value (intern (format "%s-map" major-mode)))))
+        own)
+    (set-keymap-parent map nil)
+    (map-keymap (lambda (_ cmd) (when (and (symbolp cmd) (commandp cmd)) (push cmd own))) map)
+    ;; Look keys up here, before the help window, so evil's bindings count.
+    (let ((rows (delq nil (mapcar (lambda (cmd)
+                                    (when-let* ((key (where-is-internal cmd nil t)))
+                                      (list (key-description key) cmd
+                                            (or (alist-get cmd factory--help-extras)
+                                                (car (split-string (or (documentation cmd t) "") "\n"))))))
+                                  (delete-dups (append own (mapcar #'car factory--help-extras))))))
+          (mode major-mode))
+      (with-help-window "*factory keys*"
+        (princ (format "Keys in %s\n\n" mode))
+        (dolist (row rows)
+          (princ (format "%-6s %-30s %s\n" (nth 0 row) (nth 1 row) (nth 2 row))))))))
+
+(defun factory--evilify (map mode)
+  "Evilify MAP for MODE once Spacemacs' evilified state loads.
+Keys here avoid the ones evilified state takes (h j k l n N v V g G / :),
+so evilifying moves none of them; gr refreshes."
+  (with-eval-after-load 'evil-evilified-state
+    (eval `(evilified-state-evilify-map ,map :mode ,mode :bindings "gr" #'revert-buffer) t)))
+
+(factory--evilify 'factory-inbox-mode-map 'factory-inbox-mode)
 
 (provide 'factory)
 ;;; factory.el ends here

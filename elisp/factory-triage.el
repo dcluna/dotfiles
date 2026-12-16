@@ -329,7 +329,7 @@ Empty input shows everything."
 
 (defun factory-triage--header ()
   (let ((in-view (seq-count (lambda (c) (plist-get (cdr c) :in-view)) factory-triage--db)))
-    (format " %s · %d shown of %d in view · P %s hidden · F fetch+grade · l pick tickets"
+    (format " %s · %d shown of %d in view · P %s hidden · F fetch+grade · t pick tickets · ? keys"
             (if factory-triage--only (string-join factory-triage--only " ") "untriaged view")
             (length tabulated-list-entries) in-view
             (if factory-triage--show-hidden "hides" "shows"))))
@@ -452,12 +452,13 @@ Only this view uses it; nothing goes to Airtable."
   "p" #'factory-triage-park
   "P" #'factory-triage-toggle-hidden
   "F" #'factory-triage-fetch
-  "l" #'factory-triage-tickets
-  "i" #'factory-inbox)
+  "t" #'factory-triage-tickets
+  "i" #'factory-inbox
+  "?" #'factory-help)
 
 (define-derived-mode factory-triage-mode tabulated-list-mode "Factory-Triage"
   "Graded tickets.  RET opens a ticket's thread (or its reasons), m marks,
-D sends the marked ones to an intake agent.
+D sends the marked ones to an intake agent, ? lists every key.
 
 \\{factory-triage-mode-map}"
   (setq tabulated-list-format [("Ticket" 7 t) ("Title" 44 t) ("Pri" 3 t) ("Drive" 5 t)
@@ -490,6 +491,8 @@ D sends the marked ones to an intake agent.
             (factory-triage--short (plist-get g :reward)))))
 
 (add-hook 'factory-header-functions #'factory-triage--summary)
+
+(factory--evilify 'factory-triage-mode-map 'factory-triage-mode)
 
 (provide 'factory-triage)
 ;;; factory-triage.el ends here
