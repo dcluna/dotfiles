@@ -245,6 +245,26 @@
           (factory-triage--render)
           (should (= reads 1)))))))
 
+(ert-deftest factory-triage-test-columns-fit-labels-and-values ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T1" "A" "")) t)
+    (factory-triage--add-grade "T1" '(:priority 2 :drive "high" :risk "medium" :reward "high" :action "deep"))
+    (with-temp-buffer
+      (factory-triage-mode)
+      (should-not text-scale-remap-header-line)
+      (should (member '(:box nil) (cdr (assq 'header-line face-remapping-alist))))
+      (factory-triage--render)
+      (factory-triage--goto-ticket "T1")
+      (let ((row (buffer-substring (line-beginning-position) (line-end-position))))
+        ;; Ranked cells show whole words, not "h…".
+        (should-not (string-search "…" row))
+        (should (string-match-p "high +med +high +deep" row)))
+      ;; Every short column is at least as wide as its label.
+      (dolist (col (vtable-columns factory-triage--table))
+        (when (vtable-column-width col)
+          (should (>= (vtable--compute-width factory-triage--table (vtable-column-width col))
+                      (string-pixel-width (vtable-column-name col) (current-buffer)))))))))
+
 ;;;; Keys
 
 ;; A menu entry whose key differs from the table's would teach the wrong key.

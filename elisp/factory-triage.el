@@ -371,28 +371,46 @@ Empty input shows everything."
 (defvar-local factory-triage--table nil "The vtable on screen.")
 (defvar-local factory-triage--marks nil "Ticket IDs marked with m.")
 
+(defun factory-triage--fit (name values)
+  "A pixel width fitting column NAME and its longest of VALUES.
+vtable sizes columns from raw cell values, before formatting, and never
+from the header label, so ranked columns (stored as 0-3) came out one
+character wide.  Measured in this buffer so text scaling counts; the
+extra room is for the sort arrow next to the label."
+  (let ((all (cons (concat name " ▼") values)))
+    (if (display-graphic-p)
+        (format "%dpx" (seq-max (mapcar (lambda (s) (string-pixel-width s (current-buffer))) all)))
+      ;; On a terminal vtable reads "px" as terminal pixels; count characters.
+      (seq-max (mapcar #'string-width all)))))
+
 (defun factory-triage--level-column (name prop)
-  (list :name name :min-width 4
+  (list :name name :width (factory-triage--fit name '("high" "med" "low" "?"))
         :getter (lambda (tk _) (factory-triage--rank (plist-get tk prop)))
         :formatter #'factory-triage--rank-label))
 
 (defun factory-triage--columns ()
   "Columns; Pri and the levels sort as numbers, so S ranks them properly."
-  (list (list :name "" :width 1
+  (list (list :name "" :width (factory-triage--fit "" '("D"))
               :getter (lambda (tk _) (if (member (plist-get tk :id) factory-triage--marks) "D" "")))
-        (list :name "Ticket" :getter (lambda (tk _) (plist-get tk :id)))
-        (list :name "Filed" :getter (lambda (tk _) (factory-triage--date (plist-get tk :filed_at))))
-        (list :name "Updated" :getter (lambda (tk _) (factory-triage--date (plist-get tk :updated_at))))
-        (list :name "Pri" :align 'right
+        (list :name "Ticket" :width (factory-triage--fit "Ticket" '("T00000"))
+              :getter (lambda (tk _) (plist-get tk :id)))
+        (list :name "Filed" :width (factory-triage--fit "Filed" '("2026-12-31"))
+              :getter (lambda (tk _) (factory-triage--date (plist-get tk :filed_at))))
+        (list :name "Updated" :width (factory-triage--fit "Updated" '("2026-12-31"))
+              :getter (lambda (tk _) (factory-triage--date (plist-get tk :updated_at))))
+        (list :name "Pri" :align 'right :width (factory-triage--fit "Pri" '("?"))
               :getter (lambda (tk _) (or (plist-get tk :priority) 9))
               :formatter (lambda (p) (if (eql p 9) "?" (number-to-string p))))
         (factory-triage--level-column "Drive" :drive)
         (factory-triage--level-column "Risk" :risk)
         (factory-triage--level-column "Reward" :reward)
-        (list :name "Says" :getter (lambda (tk _) (or (plist-get tk :action) "")))
-        (list :name "Status" :getter (lambda (tk _) (factory-triage--status tk)))
+        (list :name "Says" :width (factory-triage--fit "Says" '("close" "deep" "park"))
+              :getter (lambda (tk _) (or (plist-get tk :action) "")))
+        (list :name "Status" :width (factory-triage--fit "Status" '("researching" "ungraded"))
+              :getter (lambda (tk _) (factory-triage--status tk)))
         ;; w opens the workspace; the bookmark says what's in it.
-        (list :name "Bookmark" :max-width 32 :getter (lambda (tk _) (or (plist-get tk :bookmark) "")))
+        (list :name "Bookmark" :max-width (factory-triage--fit "" (list (make-string 30 ?x)))
+              :getter (lambda (tk _) (or (plist-get tk :bookmark) "")))
         ;; Some titles are whole bug reports, newlines included.
         (list :name "Title" :max-width "60%"
               :getter (lambda (tk _) (string-clean-whitespace (or (plist-get tk :title) ""))))))
@@ -627,7 +645,14 @@ S sorts by the column at point; column names stay in the header line.
 
 \\{factory-triage-mode-map}"
   (setq-local truncate-lines t
-              revert-buffer-function (lambda (&rest _) (factory-triage--render))))
+              ;; The header already follows the scaled default face;
+              ;; remapping it as well (the default) scaled it twice.
+              text-scale-remap-header-line nil
+              revert-buffer-function (lambda (&rest _) (factory-triage--render)))
+  ;; vtable pads header labels to its column widths in pixels.  A box
+  ;; around the header line adds width per label and pushes them off
+  ;; their columns, so drop it here.
+  (face-remap-add-relative 'header-line :box nil))
 
 ;;;###autoload
 (defun factory-triage ()
