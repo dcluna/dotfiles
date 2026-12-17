@@ -69,7 +69,8 @@ Also read each record's comments.
 
    * Material
    ** Ticket
-   Link, filer, date.
+   Record URL (https://airtable.com/app28k8NqnFYDV9GY/tblLpjVgfZL3mJvSs/<record id>),
+   filer, date. The work agent links this URL in its PR.
    #+begin_quote
    Ticket text, verbatim.
    #+end_quote
