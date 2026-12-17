@@ -251,8 +251,6 @@
     (factory-triage--add-grade "T1" '(:priority 2 :drive "high" :risk "medium" :reward "high" :action "deep"))
     (with-temp-buffer
       (factory-triage-mode)
-      (should-not text-scale-remap-header-line)
-      (should (member '(:box nil) (cdr (assq 'header-line face-remapping-alist))))
       (factory-triage--render)
       (factory-triage--goto-ticket "T1")
       (let ((row (buffer-substring (line-beginning-position) (line-end-position))))
@@ -264,6 +262,33 @@
         (when (vtable-column-width col)
           (should (>= (vtable--compute-width factory-triage--table (vtable-column-width col))
                       (string-pixel-width (vtable-column-name col) (current-buffer)))))))))
+
+(ert-deftest factory-triage-test-header-labels-sit-on-their-columns ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T1" "A title" "")) t)
+    (factory-triage--add-grade "T1" '(:priority 2 :drive "high" :action "deep"))
+    (with-temp-buffer
+      (factory-triage-mode)
+      (factory-triage--render)
+      (factory-triage--goto-ticket "T1")
+      (let ((lbeg (line-beginning-position)) (h header-line-format))
+        (seq-do-indexed
+         (lambda (column index)
+           (let* ((label (vtable-column-name column))
+                  (at (string-search label h (if (string-empty-p label) 0 0)))
+                  (spec (get-text-property (max 0 (1- at)) 'display h))
+                  (pos (save-excursion
+                         (goto-char lbeg)
+                         (while (not (eql (get-text-property (point) 'vtable-column) index)) (forward-char 1))
+                         (point))))
+             (unless (string-empty-p label)
+               (should (equal (car (plist-get (cdr spec) :align-to))
+                              (string-pixel-width (buffer-substring lbeg pos) (current-buffer)))))))
+         (vtable-columns factory-triage--table))
+        ;; Sorting rebuilds vtable's header; ours comes back, with the arrow.
+        (setf (vtable-sort-by factory-triage--table) '((5 . ascend)))
+        (vtable-revert factory-triage--table)
+        (should (string-search "Drive ▲" header-line-format))))))
 
 ;;;; Keys
 

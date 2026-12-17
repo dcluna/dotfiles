@@ -461,10 +461,39 @@ workspaces table is current even when no inbox or thread is open."
                (make-vtable :columns (factory-triage--columns) :objects objects :sort-by sort-by
                             :keymap factory-triage--table-map)))
     (unless objects (insert "No tickets here.  F fetches the view; t fetches the ones you name.\n"))
+    (factory-triage--set-header)
     (unless (and id (factory-triage--goto-ticket id))
       (goto-char (point-min))
       (forward-line (1- line)))
     (setq mode-line-process (format " %d" (length objects)))))
+
+(defun factory-triage--set-header ()
+  "Header line with each label at the pixel where its column starts.
+vtable pads labels by their width measured in the buffer's text, but the
+header line draws in its own font size (unscaled by text-scale, boxed by
+some themes), so its labels drifted off their columns.  Aligning each to
+a position measured on a rendered row doesn't depend on the header font."
+  (when-let* ((table factory-triage--table)
+              (row (save-excursion
+                     (goto-char (point-min))
+                     (when-let* ((m (text-property-search-forward 'vtable-object nil (lambda (_ v) v))))
+                       (goto-char (prop-match-beginning m))
+                       (cons (line-beginning-position) (line-end-position))))))
+    (let ((sorted (car (last (vtable-sort-by table))))
+          (segments nil))
+      (seq-do-indexed
+       (lambda (column index)
+         (let ((pos (car row)))
+           (while (and (< pos (cdr row)) (not (eql (get-text-property pos 'vtable-column) index)))
+             (setq pos (1+ pos)))
+           (push (concat (propertize " " 'display
+                                     `(space :align-to (,(string-pixel-width (buffer-substring (car row) pos)
+                                                                             (current-buffer)))))
+                         (propertize (vtable-column-name column) 'face 'header-line)
+                         (if (eql (car sorted) index) (if (eq (cdr sorted) 'descend) " ▼" " ▲") ""))
+                 segments)))
+       (vtable-columns table))
+      (setq header-line-format (string-replace "%" "%%" (apply #'concat (nreverse segments)))))))
 
 (defun factory-triage--redisplay ()
   (when-let* ((buf (get-buffer "*factory triage*")))
@@ -645,14 +674,9 @@ S sorts by the column at point; column names stay in the header line.
 
 \\{factory-triage-mode-map}"
   (setq-local truncate-lines t
-              ;; The header already follows the scaled default face;
-              ;; remapping it as well (the default) scaled it twice.
-              text-scale-remap-header-line nil
               revert-buffer-function (lambda (&rest _) (factory-triage--render)))
-  ;; vtable pads header labels to its column widths in pixels.  A box
-  ;; around the header line adds width per label and pushes them off
-  ;; their columns, so drop it here.
-  (face-remap-add-relative 'header-line :box nil))
+  ;; vtable rebuilds its header line on every sort; put ours back.
+  (add-hook 'vtable-header-mode-hook #'factory-triage--set-header nil t))
 
 ;;;###autoload
 (defun factory-triage ()
