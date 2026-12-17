@@ -436,6 +436,8 @@ Empty input shows everything."
         (factory-triage--level-column "Reward" :reward)
         (list :name "Says" :getter (lambda (tk _) (or (plist-get tk :action) "")))
         (list :name "Status" :getter (lambda (tk _) (factory-triage--status tk)))
+        ;; w opens the workspace; the bookmark says what's in it.
+        (list :name "Bookmark" :max-width 32 :getter (lambda (tk _) (or (plist-get tk :bookmark) "")))
         ;; Some titles are whole bug reports, newlines included.
         (list :name "Title" :max-width "60%"
               :getter (lambda (tk _) (string-clean-whitespace (or (plist-get tk :title) ""))))))
@@ -456,8 +458,24 @@ Empty input shows everything."
       (goto-char start)
       nil)))
 
+(defvar factory-triage--agent-mtimes (make-hash-table :test #'equal)
+  "Ticket dir -> modification time of the agent.org.gpg last read.")
+
+(defun factory-triage--sync-agents ()
+  "Re-read each agent.org.gpg that changed since last time.
+That passes its * State on (see `factory-agent-state-functions'), so the
+workspaces table is current even when no inbox or thread is open."
+  (dolist (dir (factory--tickets))
+    (let* ((file (expand-file-name "agent.org.gpg" dir))
+           (mtime (file-attribute-modification-time (file-attributes file))))
+      (when (and mtime (not (equal mtime (gethash dir factory-triage--agent-mtimes))))
+        (when-let* ((agent (factory--decrypt-file file)))
+          (factory--note-agent-text dir (car agent)))
+        (puthash dir mtime factory-triage--agent-mtimes)))))
+
 (defun factory-triage--render ()
   "Draw the table from the database, keeping sort order, marks and point."
+  (factory-triage--sync-agents)
   (let* ((inhibit-read-only t)
          (sort-by (and factory-triage--table (vtable-sort-by factory-triage--table)))
          (id (plist-get (vtable-current-object) :id))

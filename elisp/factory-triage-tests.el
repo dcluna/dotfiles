@@ -237,6 +237,28 @@
     (run-hook-with-args 'factory-session-functions "T1" '(:id "abc" :name "t1" :buffer "*claude:t1*"))
     (should (equal (factory-triage--get "T1" :session_id) "abc"))))
 
+(ert-deftest factory-triage-test-render-reads-changed-agent-files ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T1" "A" "")) t)
+    (let* ((dir (file-name-as-directory (expand-file-name "T1" factory-root)))
+           (file (expand-file-name "agent.org.gpg" dir))
+           (factory-triage--agent-mtimes (make-hash-table :test #'equal))
+           (reads 0)
+           (text "* State\n:PROPERTIES:\n:WORKSPACE: ~/Projects/api_t1\n:BOOKMARK: t1-fix\n:END:\n"))
+      (make-directory dir t)
+      (factory--write-cipher file "x")   ; plain write-region would ask for recipients
+      (cl-letf (((symbol-function 'factory--decrypt-file)
+                 (lambda (_) (setq reads (1+ reads)) (cons text nil))))
+        (with-temp-buffer
+          (factory-triage-mode)
+          (factory-triage--render)
+          (should (equal (factory-triage--get "T1" :bookmark) "t1-fix"))
+          (factory-triage--goto-ticket "T1")
+          (should (string-match-p "t1-fix" (buffer-substring (line-beginning-position) (line-end-position))))
+          ;; Unchanged file: not decrypted again.
+          (factory-triage--render)
+          (should (= reads 1)))))))
+
 ;;;; Keys
 
 ;; A menu entry whose key differs from the table's would teach the wrong key.

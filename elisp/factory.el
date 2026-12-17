@@ -160,8 +160,9 @@ FILE ends in .gpg, so keep epa-file from encrypting it again."
   (file-name-nondirectory (directory-file-name dir)))
 
 (defun factory--tickets ()
-  (seq-filter #'file-directory-p
-              (directory-files (expand-file-name factory-root) t "\\`[^.]")))
+  (and (file-directory-p factory-root)
+       (seq-filter #'file-directory-p
+                   (directory-files (expand-file-name factory-root) t "\\`[^.]"))))
 
 (defun factory--clean (s)
   (let ((s (string-trim s "\n+" "[ \t\n]+")))
