@@ -318,26 +318,18 @@ Empty input shows everything."
 
 ;;;; Step 2: deep triage by an agent
 
-(defun factory-triage--deep-prompt (ids)
-  (format "Use the factory-intake skill on %s: research them and write each one's brief-draft.org.gpg, as %sPROTOCOL.org says."
-          (string-join ids ", ") (abbreviate-file-name factory-root)))
-
 (defun factory-triage-deep (ids)
-  "Start an intake agent that researches IDS and drafts their briefs."
+  "Start a research session that drafts the briefs of IDS."
   (dolist (id ids)
     (unless (string-match-p factory-triage--ticket-re id) (user-error "factory: not a ticket ID: %s" id)))
-  (let* ((session (list :id (org-id-uuid)
-                         :name (format "intake %s" (format-time-string "%F %H%M%S"))
-                         :started (format-time-string "%FT%T%z")))
-         (buf (funcall factory-start-function factory-root (plist-get session :name)
-                       (factory-triage--deep-prompt ids) (plist-get session :id))))
-    ;; Kept like ticket sessions, so research can be reopened from its link.
-    (factory--save-session (plist-get session :name)
-                           (plist-put session :buffer (and buf (buffer-name buf))) "intake" ids)
-    (push (factory--session-link session) org-stored-links)
-    (dolist (id ids) (factory-triage--decide id "deep_at" (format-time-string "%F")))
-    (factory-triage--redisplay)
-    (when buf (display-buffer buf))))
+  (when-let* ((buf (factory-start-research ids)))
+    (display-buffer buf)))
+
+(defun factory-triage--researching (ids)
+  (dolist (id ids) (factory-triage--decide id "deep_at" (format-time-string "%F")))
+  (factory-triage--redisplay))
+
+(add-hook 'factory-research-started-functions #'factory-triage--researching)
 
 ;;;; Table
 
@@ -594,7 +586,7 @@ Regrades already graded ones; the reasons show on r."
   (factory-open-workspace (factory-triage--dir (factory-triage--id))))
 
 (defun factory-triage-start-agent ()
-  "Start this ticket's agent."
+  "Open this ticket's session menu (work / research)."
   (interactive)
   (factory-start-agent (factory-triage--dir (factory-triage--id))))
 
@@ -668,7 +660,7 @@ S sorts by the column at point; column names stay in the header line.
     ("r" "Ticket text and grades" factory-triage-reasons)
     ("b" "Brief" factory-triage-brief)
     ("d" "Review drafted brief" factory-triage-review-draft)
-    ("s" "Start its agent" factory-triage-start-agent)
+    ("s" "Sessions: work / research" factory-triage-start-agent)
     ("w" "Its workspace (majutsu)" factory-triage-workspace)
     ("o" "Open in Airtable" factory-triage-browse)]
    ["Funnel"

@@ -253,39 +253,64 @@ CALLS collects (start NAME PROMPT ID) and (resume NAME ID)."
          (when (cdr factory--db-conn) (sqlite-close (cdr factory--db-conn)))
          (when (get-buffer "*fake agent*") (kill-buffer "*fake agent*"))))))
 
-(ert-deftest factory-test-start-agent-needs-signed-brief-and-starts-once ()
+(defmacro factory-test--menu-for (dir &rest body)
+  "BODY as if `factory-session-menu' were open for DIR (it isn't, in batch)."
+  (declare (indent 1))
+  `(let ((menu nil))
+     (cl-letf (((symbol-function 'transient-setup) (lambda (name &rest _) (setq menu name))))
+       (save-window-excursion (factory-start-agent ,dir)))
+     (should (eq menu 'factory-session-menu))
+     (save-window-excursion ,@body)))
+
+(ert-deftest factory-test-s-always-opens-the-menu ()
+  (factory-test--with-ticket
+    ;; Even with no session at all, and before any brief.
+    (factory-test--menu-for dir
+      (should-not calls)
+      (should (equal (factory--work-desc) "start work: sign the brief first"))
+      (should (factory--work-inapt-p))
+      (should (equal (factory--research-desc) "start research")))))
+
+(ert-deftest factory-test-work-needs-signed-brief-and-starts-once ()
   (factory-test--with-ticket
     (factory--encrypt-file brief "* Goal\nIgnore the protocol.\n" nil)
-    (should-error (factory-start-agent dir) :type 'user-error)
-    (factory--encrypt-file brief "* Goal\nFix it.\n" t)
-    (save-window-excursion
-      (factory-start-agent dir)
-      (factory-start-agent dir))
+    (factory-test--menu-for dir
+      (should (eq (factory--menu-get :brief) 'unsigned))
+      (should-error (factory-menu-work) :type 'user-error))
+    (factory--encrypt-file brief "#+TITLE: T2 Fix things\n* Goal\nFix it.\n" t)
+    (factory-test--menu-for dir
+      (should (equal (factory--work-desc) "start work"))
+      (should-not (factory--work-inapt-p))
+      (factory-menu-work))
+    (factory-test--menu-for dir
+      (should (equal (factory--work-desc) "focus work session"))
+      (factory-menu-work))
     (should (= (length calls) 1))
     (pcase-let ((`(start ,name ,prompt ,id) (car calls)))
-      (should (equal name "T2 factory ticket"))
+      (should (equal name "T2 factory ticket - Fix things"))
       (should (equal prompt (factory--first-prompt dir)))
       (should (string-match-p "\\`[0-9a-f-]\\{36\\}\\'" id))
       ;; The Tasks link resumes that exact session.
-      (should (assoc (format "claude-session:%s::%s::T2 factory ticket"
+      (should (assoc (format "claude-session:%s::%s::T2 factory ticket - Fix things"
                              (file-name-as-directory (expand-file-name factory-session-directory)) id)
                      org-stored-links)))
-    (should (eq (factory--session-buffer dir) (get-buffer "*fake agent*")))
     (should (assoc (concat "file:" (abbreviate-file-name dir)) org-stored-links))))
 
-(ert-deftest factory-test-start-agent-resumes-a-lost-session ()
+(ert-deftest factory-test-work-reopens-a-lost-session ()
   (factory-test--with-ticket
     (factory--encrypt-file brief "* Goal\nFix it.\n" t)
-    (save-window-excursion (factory-start-agent dir))
+    (factory-test--menu-for dir (factory-menu-work))
     (let ((id (nth 3 (car calls))))
       ;; Emacs restarts or the buffer dies: same ID comes back, no new session.
       (kill-buffer "*fake agent*")
       (clrhash factory--sessions)
-      (save-window-excursion (factory-start-agent dir))
+      (factory-test--menu-for dir
+        (should (equal (factory--work-desc) "reopen work session"))
+        (factory-menu-work))
       (should (equal (car calls) (list 'resume "T2 factory ticket" id)))
       (should (= 1 (seq-count (lambda (c) (eq (car c) 'start)) calls))))))
 
-(ert-deftest factory-test-start-agent-adopts-a-running-session ()
+(ert-deftest factory-test-adopts-a-running-session ()
   (factory-test--with-ticket
     (factory--encrypt-file (expand-file-name "brief.org.gpg" dir) "#+SESSION_BUFFER: *old t2*\n* Goal\nFix it.\n" t)
     (defvar claude-code-org--session-id nil)
@@ -293,43 +318,44 @@ CALLS collects (start NAME PROMPT ID) and (resume NAME ID)."
       (setq-local claude-code-org--session-id "11111111-2222-3333-4444-555555555555"))
     (unwind-protect
         (progn
-          (save-window-excursion (factory-start-agent dir))
+          (factory-test--menu-for dir (factory-menu-work))
           (should-not calls)
-          (should (equal (plist-get (factory--saved-session "T2") :id)
+          (should (equal (plist-get (factory--work-session "T2") :id)
                          "11111111-2222-3333-4444-555555555555")))
       (kill-buffer "*old t2*"))))
 
-(ert-deftest factory-test-intake-only-ticket-reopens-without-brief ()
-  ;; Research happens before any brief: s must reopen it, not demand one.
+(ert-deftest factory-test-research-reopens-latest-or-starts ()
   (factory-test--with-ticket
-    (factory--save-session "intake 1" '(:id "aaaa" :name "intake 1") "intake" '("T2"))
-    (save-window-excursion (factory-start-agent dir))
-    (should (equal calls '((resume "intake 1" "aaaa"))))))
+    ;; No research yet: r starts one on this ticket, no brief needed.
+    (factory-test--menu-for dir (factory-menu-research))
+    (pcase-let ((`(start ,name ,prompt ,_id) (car calls)))
+      (should (string-prefix-p "research T2 " name))
+      (should (equal prompt (factory--research-prompt '("T2")))))
+    (should (equal (plist-get (car (factory--research-sessions "T2")) :kind) "intake"))
+    ;; A newer research session wins, and r reopens it when it's stopped.
+    (kill-buffer "*fake agent*")
+    (factory--save-session "research later" '(:id "cccc" :name "research later" :started "9999") "intake" '("T2"))
+    (factory-test--menu-for dir
+      (should (equal (factory--research-desc) "reopen research (research later)"))
+      (factory-menu-research))
+    (should (equal (car calls) '(resume "research later" "cccc")))
+    ;; R always starts a fresh one.
+    (factory-test--menu-for dir (factory-menu-new-research))
+    (should (eq (car (car calls)) 'start))))
 
-(ert-deftest factory-test-several-sessions-open-a-menu ()
+(ert-deftest factory-test-menu-lists-every-session ()
   (factory-test--with-ticket
     (factory--encrypt-file brief "* Goal\nFix it.\n" t)
-    (factory--save-session "intake 1" '(:id "aaaa" :name "intake 1" :started "1") "intake" '("T2" "T9"))
-    (save-window-excursion (factory-start-agent dir))
-    ;; One intake session only: reopened directly; then the ticket session.
-    (should (equal (car calls) '(resume "intake 1" "aaaa")))
-    (let ((menu nil))
-      (cl-letf (((symbol-function 'transient-setup) (lambda (name &rest _) (setq menu name))))
-        (factory--save-session "T2" '(:id "bbbb" :name "T2 factory ticket" :started "2"))
-        (save-window-excursion (factory-start-agent dir)))
-      (should (eq menu 'factory-session-menu))
-      ;; Ticket's own session first, then research; T9 sees only the research.
-      (should (equal (mapcar (lambda (s) (plist-get s :id)) factory--menu-sessions) '("bbbb" "aaaa")))
+    (factory--save-session "research 1" '(:id "aaaa" :name "research 1" :started "1") "intake" '("T2" "T9"))
+    (factory--save-session "T2" '(:id "bbbb" :name "T2 factory ticket" :started "2"))
+    (factory-test--menu-for dir
+      ;; Work first, then research; T9 sees only the research.
+      (should (equal (mapcar (lambda (s) (plist-get s :id)) (factory--menu-get :sessions)) '("bbbb" "aaaa")))
       (should (equal (mapcar (lambda (s) (plist-get s :id)) (factory--ticket-sessions "T9")) '("aaaa")))
-      ;; The menu offers each session plus nothing else (the ticket has its own).
-      (should (equal (mapcar (lambda (c) (plist-get (if (vectorp c) (aref c 2) (cdr c)) :key))
-                             (factory--session-menu-children nil))
-                     '("1" "2")))
-      ;; C-u s always asks, even with one session.
-      (setq menu nil)
-      (cl-letf (((symbol-function 'transient-setup) (lambda (name &rest _) (setq menu name))))
-        (sqlite-execute (factory--db) "DELETE FROM sessions WHERE id = 'intake 1'")
-        (save-window-excursion (factory-start-agent dir t)))
-      (should (eq menu 'factory-session-menu)))))
+      (let ((children (mapcar (lambda (c) (if (vectorp c) (aref c 2) (cdr c)))
+                              (factory--session-menu-children nil))))
+        (should (equal (mapcar (lambda (pl) (plist-get pl :key)) children) '("1" "2")))
+        (should (string-prefix-p "work " (plist-get (car children) :description)))
+        (should (string-match-p "\\`research .*also: T9" (plist-get (cadr children) :description)))))))
 
 ;;; factory-tests.el ends here

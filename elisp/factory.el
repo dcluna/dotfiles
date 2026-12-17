@@ -752,6 +752,14 @@ else the brief's #+SESSION_BUFFER:."
           (abbreviate-file-name dir)))
 
 ;;;; Opening sessions
+;;
+;; A ticket has research sessions (intake: drafting its brief) and one
+;; work session (the agent working the signed brief).  `s' always opens
+;; `factory-session-menu': s s for work, s r for research, 1-9 for any
+;; session linked to the ticket.
+
+(defvar factory-research-started-functions nil
+  "Called with the ticket IDs whenever `factory-start-research' starts.")
 
 (defun factory--live-buffer (session)
   "SESSION's buffer, when it's running."
@@ -771,8 +779,15 @@ else the brief's #+SESSION_BUFFER:."
       (puthash (factory--ticket dir) buf factory--sessions))
     buf))
 
+(defun factory--work-session (ticket)
+  (seq-find (lambda (s) (equal (plist-get s :kind) "ticket")) (factory--ticket-sessions ticket)))
+
+(defun factory--research-sessions (ticket)
+  "TICKET's research sessions, newest first."
+  (reverse (seq-filter (lambda (s) (equal (plist-get s :kind) "intake")) (factory--ticket-sessions ticket))))
+
 (defun factory--start-ticket-session (dir)
-  "Start DIR's ticket session under a fresh ID.  Needs a brief signed by you."
+  "Start DIR's work session under a fresh ID.  Needs a brief signed by you."
   (let ((ticket (factory--ticket dir)))
     (unless (cdr (factory--decrypt-file (expand-file-name "brief.org.gpg" dir)))
       (user-error "factory: %s has no brief signed by you" ticket))
@@ -787,11 +802,32 @@ else the brief's #+SESSION_BUFFER:."
       (message "factory: started %s; C-c C-l in your Tasks heading inserts its links" (plist-get session :name))
       buf)))
 
+(defun factory--research-prompt (ids)
+  (format "Use the factory-intake skill on %s: research them and write each one's brief-draft.org.gpg, as %sPROTOCOL.org says."
+          (string-join ids ", ") (abbreviate-file-name factory-root)))
+
+(defun factory-start-research (ids)
+  "Start a research session that drafts the briefs of tickets IDS.
+Return its buffer.  It's recorded and linked to each ticket, so it can
+be reopened from any of their menus."
+  (dolist (id ids)
+    (unless (string-match-p "\\`[A-Za-z0-9_-]+\\'" id) (user-error "factory: not a ticket ID: %s" id)))
+  (let* ((session (list :id (org-id-uuid)
+                        :name (format "research %s %s" (string-join ids " ") (format-time-string "%F %H%M"))
+                        :started (format-time-string "%FT%T%z")))
+         (buf (funcall factory-start-function factory-root (plist-get session :name)
+                       (factory--research-prompt ids) (plist-get session :id))))
+    (factory--save-session (plist-get session :name)
+                           (plist-put session :buffer (and buf (buffer-name buf))) "intake" ids)
+    (push (factory--session-link session) org-stored-links)
+    (run-hook-with-args 'factory-research-started-functions ids)
+    buf))
+
 (defun factory--adopt-running (dir)
-  "Record a running ticket session that predates saved IDs (brief's
+  "Record a running work session that predates saved IDs (brief's
 #+SESSION_BUFFER:), using the ID claude-code-org read for its link."
   (let ((ticket (factory--ticket dir)))
-    (unless (seq-find (lambda (s) (equal (plist-get s :kind) "ticket")) (factory--ticket-sessions ticket))
+    (unless (factory--work-session ticket)
       (when-let* ((buf (factory--session-buffer dir))
                   (id (and (boundp 'claude-code-org--session-id)
                            (buffer-local-value 'claude-code-org--session-id buf))))
@@ -800,51 +836,152 @@ else the brief's #+SESSION_BUFFER:."
 
 (defun factory--show (buf) (when buf (pop-to-buffer buf)))
 
-(defvar factory--menu-dir nil "Ticket dir `factory-session-menu' is about.")
-(defvar factory--menu-sessions nil "Sessions `factory-session-menu' offers.")
+;;;; Session menu
+
+(defvar factory--menu nil
+  "What `factory-session-menu' shows, worked out once when it opens:
+(:dir :ticket :title :brief :workspace :bookmark :sessions).")
+
+(defun factory--brief-state (dir)
+  "One of `signed', `unsigned' (a brief.org.gpg you didn't sign), `draft', nil."
+  (let ((brief (factory--decrypt-file (expand-file-name "brief.org.gpg" dir))))
+    (cond ((and brief (cdr brief)) 'signed)
+          (brief 'unsigned)
+          ((file-exists-p (expand-file-name "brief-draft.org.gpg" dir)) 'draft))))
+
+(defun factory--menu-info (dir)
+  (let* ((ticket (factory--ticket dir))
+         (ws (car (sqlite-select (factory--db) "SELECT workspace, bookmark FROM workspaces WHERE id = ?"
+                                 (list ticket)))))
+    (list :dir dir :ticket ticket
+          :title (factory--brief-keyword dir "TITLE")
+          :brief (factory--brief-state dir)
+          :workspace (car ws) :bookmark (cadr ws)
+          :sessions (factory--ticket-sessions ticket))))
+
+(defun factory--menu-get (prop) (plist-get factory--menu prop))
+
+(defun factory--menu-header ()
+  (let ((m factory--menu))
+    (concat (propertize (or (plist-get m :title) (plist-get m :ticket)) 'face 'transient-heading)
+            "   "
+            (pcase (plist-get m :brief)
+              ('signed "brief ✓ signed")
+              ('unsigned (propertize "brief NOT signed by you" 'face 'error))
+              ('draft "brief: draft waiting for you")
+              (_ "no brief yet"))
+            (when-let* ((ws (plist-get m :workspace)))
+              (format " · ws %s%s" (abbreviate-file-name ws)
+                      (if-let* ((bm (plist-get m :bookmark))) (concat " @" bm) ""))))))
+
+(defun factory--state-word (session) (if (factory--live-buffer session) "focus" "reopen"))
+
+(defun factory--work-desc ()
+  (let ((work (factory--work-session (factory--menu-get :ticket))))
+    (cond (work (format "%s work session" (factory--state-word work)))
+          ((eq (factory--menu-get :brief) 'signed) "start work")
+          (t "start work: sign the brief first"))))
+
+(defun factory--work-inapt-p ()
+  (and (not (factory--work-session (factory--menu-get :ticket)))
+       (not (eq (factory--menu-get :brief) 'signed))))
+
+(defun factory--research-desc ()
+  (if-let* ((latest (car (factory--research-sessions (factory--menu-get :ticket)))))
+      (format "%s research (%s)" (factory--state-word latest) (plist-get latest :name))
+    "start research"))
+
+(defun factory-menu-work ()
+  "Focus, reopen or start the ticket's work session."
+  (interactive)
+  (let ((dir (factory--menu-get :dir)))
+    (factory--show (if-let* ((work (factory--work-session (factory--ticket dir))))
+                       (factory--open-session dir work)
+                     (factory--start-ticket-session dir)))))
+
+(defun factory-menu-research ()
+  "Focus or reopen the ticket's latest research session, or start one."
+  (interactive)
+  (let* ((dir (factory--menu-get :dir))
+         (latest (car (factory--research-sessions (factory--ticket dir)))))
+    (factory--show (if latest
+                       (factory--open-session dir latest)
+                     (factory-start-research (list (factory--ticket dir)))))))
+
+(defun factory-menu-new-research ()
+  "Start a fresh research session on the ticket."
+  (interactive)
+  (factory--show (factory-start-research (list (factory--menu-get :ticket)))))
+
+(defun factory-menu-brief ()
+  "Open the ticket's brief."
+  (interactive)
+  (find-file (expand-file-name "brief.org.gpg" (factory--menu-get :dir))))
+
+(defun factory-menu-review-draft ()
+  "Review and sign the ticket's drafted brief."
+  (interactive)
+  (factory-review-draft (factory--menu-get :dir)))
+
+(defun factory-menu-workspace ()
+  "Open the ticket's workspace in majutsu."
+  (interactive)
+  (factory-open-workspace (factory--menu-get :dir)))
+
+(defun factory--session-line (session)
+  (let ((others (mapcar #'car (sqlite-select (factory--db)
+                                             "SELECT ticket FROM session_tickets WHERE session_id = ? AND ticket <> ?"
+                                             (list (plist-get session :id) (factory--menu-get :ticket))))))
+    (format "%-8s %-40s %-8s started %s%s"
+            (if (equal (plist-get session :kind) "ticket") "work" "research")
+            (truncate-string-to-width (or (plist-get session :name) "") 40 nil nil "…")
+            (if (factory--live-buffer session) "running" "stopped")
+            (let ((st (or (plist-get session :started) "")))
+              (if (>= (length st) 16) (replace-regexp-in-string "T" " " (substring st 5 16)) st))
+            (if others (concat "   also: " (string-join others " ")) ""))))
 
 (defun factory--session-menu-children (_)
   (transient-parse-suffixes
    'factory-session-menu
-   (append
-    (seq-map-indexed
-     (lambda (session i)
-       (list (number-to-string (1+ i))
-             (format "%-6s %s  (%s)" (plist-get session :kind) (plist-get session :name)
-                     (if (factory--live-buffer session) "focus" "reopen"))
-             (lambda () (interactive) (factory--show (factory--open-session factory--menu-dir session)))))
-     (seq-take factory--menu-sessions 9))
-    (unless (seq-find (lambda (s) (equal (plist-get s :kind) "ticket")) factory--menu-sessions)
-      (list (list "n" "Start the ticket session (needs a signed brief)"
-                  (lambda () (interactive) (factory--show (factory--start-ticket-session factory--menu-dir)))))))))
+   (seq-map-indexed
+    (lambda (session i)
+      (list (number-to-string (1+ i)) (factory--session-line session)
+            (lambda () (interactive) (factory--show (factory--open-session (factory--menu-get :dir) session)))))
+    (seq-take (factory--menu-get :sessions) 9))))
 
 (transient-define-prefix factory-session-menu ()
-  "Pick one of a ticket's sessions to focus or reopen."
+  "A ticket's sessions: s for work, r for research, 1-9 for any of them."
+  [:description factory--menu-header
+   ["Work"
+    ("s" factory-menu-work :description factory--work-desc :inapt-if factory--work-inapt-p)
+    ("d" "review & sign drafted brief" factory-menu-review-draft
+     :if (lambda () (eq (factory--menu-get :brief) 'draft)))
+    ("b" "open brief" factory-menu-brief
+     :if (lambda () (memq (factory--menu-get :brief) '(signed unsigned))))
+    ("w" "workspace (majutsu)" factory-menu-workspace :if (lambda () (factory--menu-get :workspace)))]
+   ["Research"
+    ("r" factory-menu-research :description factory--research-desc)
+    ("R" "new research session" factory-menu-new-research)]]
   [:class transient-column
-   :description (lambda () (format "Sessions for %s" (factory--ticket factory--menu-dir)))
+   :description "All sessions"
+   :if (lambda () (factory--menu-get :sessions))
    :setup-children factory--session-menu-children])
 
 ;;;###autoload
-(defun factory-start-agent (dir &optional choose)
-  "Focus, reopen or start DIR's agent session.
-With one session (or none), act on it directly: focus it when it runs,
-reopen it with its whole history when it doesn't, start it when there
-is none (that needs a brief signed by you).  With several (the ticket's
-own plus intake research), or with prefix arg CHOOSE, pick from a menu.
+(defun factory-start-agent (dir)
+  "Open the session menu for DIR's ticket: s s works, s r researches.
+Work focuses the ticket's session, reopens it with its whole history, or
+starts it (that needs a brief signed by you).  Research does the same
+for its latest research session.  1-9 open any session on the ticket.
 Session names and first prompts are built here from the ticket name and
 signed brief; nothing the agent wrote goes into them."
-  (interactive (list (factory--read-ticket) current-prefix-arg))
+  (interactive (list (factory--read-ticket)))
   (let ((ticket (factory--ticket dir)))
     (unless (string-match-p "\\`[A-Za-z0-9_-]+\\'" ticket)
       (user-error "factory: ticket names are letters, digits, - and _ only: %s" ticket))
     (factory--adopt-running dir)
-    (let ((sessions (factory--ticket-sessions ticket)))
-      (cond ((or choose (cdr sessions))
-             (setq factory--menu-dir dir factory--menu-sessions sessions)
-             (transient-setup 'factory-session-menu))
-            (sessions (factory--show (factory--open-session dir (car sessions))))
-            ((factory--session-buffer dir) (factory--show (factory--session-buffer dir)))
-            (t (factory--show (factory--start-ticket-session dir)))))))
+    (setq factory--menu (factory--menu-info dir))
+    (transient-setup 'factory-session-menu)))
 
 (defvar claude-code-terminal-backend)
 (defvar claude-code-program-switches)
@@ -944,7 +1081,7 @@ SESSION-ID, when given, becomes the conversation's ID (--session-id)."
   (factory-review-draft (tabulated-list-get-id)))
 
 (defun factory-inbox-start-agent ()
-  "Start the agent for the ticket on this line."
+  "Open the session menu (work / research) for the ticket on this line."
   (interactive)
   (factory-start-agent (tabulated-list-get-id)))
 
@@ -997,7 +1134,7 @@ so evilifying moves none of them; gr refreshes."
   [["Ticket"
     ("RET" "Open its thread" factory-inbox-open)
     ("d" "Review drafted brief" factory-inbox-review-draft)
-    ("s" "Start its agent" factory-inbox-start-agent)
+    ("s" "Sessions: work / research" factory-inbox-start-agent)
     ("w" "Its workspace (majutsu)" factory-inbox-workspace)]
    ["View"
     ("g" "Refresh (gr in the table)" revert-buffer)

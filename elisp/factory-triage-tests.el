@@ -115,9 +115,9 @@
         (should-error (factory-triage-deep '("T1" "T2; rm -rf ~")) :type 'user-error)
         (should-not started)
         (factory-triage-deep '("T1" "T2")))
-      (should (string-prefix-p "intake " (car started)))
+      (should (string-prefix-p "research T1 T2 " (car started)))
       (should (equal (sqlite-select (factory-triage--db) "SELECT kind FROM sessions") '(("intake"))))
-      (should (equal (cadr started) (factory-triage--deep-prompt '("T1" "T2"))))
+      (should (equal (cadr started) (factory--research-prompt '("T1" "T2"))))
       (should (factory-triage--get "T1" :deep_at)))))
 
 (ert-deftest factory-triage-test-grade-takes-marked-or-current ()
