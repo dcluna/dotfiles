@@ -366,6 +366,18 @@
 
 ;;;; Airtable updates
 
+(ert-deftest factory-triage-test-work-stays-listed-after-leaving-the-view ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T1" "Crash" "boom")
+                                 (factory-triage-test--record "T2" "Slow" "meh"))
+                           t)
+    (factory--record-state "T1" '(("WORKSPACE" . "~/x")))
+    (factory--record-state "T2" '(("WORKSPACE" . "~/y")))
+    ;; Both left the view; T2 was deployed.
+    (factory-triage--merge (list (factory-triage-test--record "T3" "New" "x")) t)
+    (factory-triage--store-state "T2" "Deployed/Complete")
+    (should (equal (mapcar (lambda (tk) (plist-get tk :id)) (factory-triage--visible)) '("T1" "T3")))))
+
 (ert-deftest factory-triage-test-airtable-state-kept-and-pulled ()
   (factory-triage-test--with-db
     (let ((rec (factory-triage-test--record "T1" "Crash" "boom")))

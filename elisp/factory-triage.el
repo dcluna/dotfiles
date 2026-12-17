@@ -496,6 +496,13 @@ Empty input shows everything."
           ((eql 1 (plist-get tk :stale)) "ungraded")
           (t ""))))
 
+(defconst factory-triage--listed
+  "(in_view OR ((deep_at IS NOT NULL OR session_id IS NOT NULL OR workspace IS NOT NULL OR prs IS NOT NULL)
+     AND coalesce(state, '') NOT LIKE 'Closed%' AND coalesce(state, '') != 'Deployed/Complete'))"
+  "Tickets in the view, plus the factory's own work until it's closed or
+deployed: once you set Priority or a state, a ticket leaves the
+untriaged view but its work goes on.")
+
 (defun factory-triage--visible ()
   "Tickets to show, most urgent first."
   (let ((order " ORDER BY coalesce(priority, 9), coalesce(updated_at, filed_at) DESC, id"))
@@ -503,9 +510,10 @@ Empty input shows everything."
            (apply #'factory-triage--select
                   (concat "WHERE id IN (" (mapconcat (lambda (_) "?") factory-triage--only ", ") ")" order)
                   factory-triage--only))
-          (factory-triage--show-hidden (factory-triage--select (concat "WHERE in_view" order)))
+          (factory-triage--show-hidden (factory-triage--select (concat "WHERE " factory-triage--listed order)))
           (t (factory-triage--select
-              (concat "WHERE in_view AND NOT parked AND coalesce(action, '') NOT IN ('park', 'close')"
+              (concat "WHERE " factory-triage--listed
+                      " AND NOT parked AND coalesce(action, '') NOT IN ('park', 'close')"
                       order))))))
 
 (defun factory-triage--date (iso) (if iso (substring iso 0 10) ""))
