@@ -50,7 +50,7 @@ may print the array, fenced or not."
 
 (defconst factory-triage--fields
   '((id . fldhgRd5K80aIvxTw) (desc . fld8J2OACjkyPSSZ8) (type . fldOhw1lA3pVHzZCm)
-    (owner . fldmpQDTC9zALnfQP))
+    (owner . fldmpQDTC9zALnfQP) (filed . fldC7THTNHhFBdSGN) (updated . fldBJLBTCLAtiqVPc))
   "Airtable field IDs we read.")
 
 (defconst factory-triage--batch 20)
@@ -82,15 +82,22 @@ Tickets, one JSON object per line:
 (defconst factory-triage--schema
   '("CREATE TABLE IF NOT EXISTS tickets (
   id TEXT PRIMARY KEY, rec TEXT, title TEXT, type TEXT, owner TEXT,
-  description TEXT, hash TEXT, in_view INTEGER NOT NULL DEFAULT 0, fetched_at TEXT)"
+  description TEXT, hash TEXT, in_view INTEGER NOT NULL DEFAULT 0, fetched_at TEXT,
+  filed_at TEXT, updated_at TEXT)"
     "CREATE TABLE IF NOT EXISTS grades (
   id TEXT NOT NULL, graded_at TEXT NOT NULL, model TEXT, hash TEXT,
   priority INTEGER, drive TEXT, risk TEXT, reward TEXT, action TEXT, reason TEXT)"
     "CREATE INDEX IF NOT EXISTS grades_by_id ON grades (id)"
     "CREATE TABLE IF NOT EXISTS decisions (
   id TEXT PRIMARY KEY, parked INTEGER NOT NULL DEFAULT 0, deep_at TEXT)"
-    "CREATE VIEW IF NOT EXISTS triage AS
+    ;; Columns added after the first release, for databases made before them.
+    "ALTER TABLE tickets ADD COLUMN filed_at TEXT"
+    "ALTER TABLE tickets ADD COLUMN updated_at TEXT"
+    ;; Rebuilt on every open so it always lists the current columns.
+    "DROP VIEW IF EXISTS triage"
+    "CREATE VIEW triage AS
 SELECT t.id, t.rec, t.title, t.type, t.owner, t.description, t.hash, t.in_view, t.fetched_at,
+       t.filed_at, t.updated_at,
        g.priority, g.drive, g.risk, g.reward, g.action, g.reason, g.model, g.graded_at,
        coalesce(d.parked, 0) AS parked, d.deep_at,
        g.hash IS NOT t.hash AS stale
@@ -108,7 +115,12 @@ LEFT JOIN decisions d ON d.id = t.id")
     (unless (equal (car factory-triage--conn) file)
       (when (cdr factory-triage--conn) (sqlite-close (cdr factory-triage--conn)))
       (let ((db (sqlite-open file)))
-        (dolist (sql factory-triage--schema) (sqlite-execute db sql))
+        (dolist (sql factory-triage--schema)
+          (condition-case err
+              (sqlite-execute db sql)
+            ;; An ALTER for a column the table already has.
+            (sqlite-error (unless (string-match-p "duplicate column" (format "%S" err))
+                            (signal (car err) (cdr err))))))
         (setq factory-triage--conn (cons file db))))
     (cdr factory-triage--conn)))
 
@@ -204,16 +216,20 @@ With IN-VIEW, they are the whole view: flag the rest as gone."
                    (type (or (factory-triage--field rec 'type) "")))
               (push id ids)
               (sqlite-execute
-               db "INSERT INTO tickets (id, rec, title, type, owner, description, hash, in_view, fetched_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               db "INSERT INTO tickets (id, rec, title, type, owner, description, hash, in_view, fetched_at,
+                     filed_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET
   rec = excluded.rec, title = excluded.title, type = excluded.type, owner = excluded.owner,
   description = excluded.description, hash = excluded.hash,
-  in_view = excluded.in_view OR tickets.in_view, fetched_at = excluded.fetched_at"
+  in_view = excluded.in_view OR tickets.in_view, fetched_at = excluded.fetched_at,
+  filed_at = excluded.filed_at, updated_at = excluded.updated_at"
                (list id (alist-get 'id rec) title type
                      (alist-get 'name (factory-triage--field rec 'owner)) desc
                      (secure-hash 'sha1 (concat type "\0" title "\0" desc))
-                     (if in-view 1 0) now)))))))
+                     (if in-view 1 0) now
+                     (or (factory-triage--field rec 'filed) (alist-get 'createdTime rec))
+                     (factory-triage--field rec 'updated))))))))
     (nreverse ids)))
 
 ;;;; Step 1: grading
@@ -340,7 +356,7 @@ Empty input shows everything."
 
 (defun factory-triage--visible ()
   "Tickets to show, most urgent first."
-  (let ((order " ORDER BY coalesce(priority, 9), id"))
+  (let ((order " ORDER BY coalesce(priority, 9), coalesce(updated_at, filed_at) DESC, id"))
     (cond (factory-triage--only
            (apply #'factory-triage--select
                   (concat "WHERE id IN (" (mapconcat (lambda (_) "?") factory-triage--only ", ") ")" order)
@@ -353,16 +369,26 @@ Empty input shows everything."
 (defun factory-triage--short (level)
   (pcase level ("high" "high") ("medium" "med") ("low" "low") (_ "?")))
 
+(defun factory-triage--date (iso) (if iso (substring iso 0 10) ""))
+
 (defun factory-triage--row (tk)
   (list (plist-get tk :id)
         (vector (plist-get tk :id)
-                (or (plist-get tk :title) "")
+                (factory-triage--date (plist-get tk :filed_at))
+                (factory-triage--date (plist-get tk :updated_at))
                 (if-let* ((p (plist-get tk :priority))) (number-to-string p) "?")
                 (factory-triage--short (plist-get tk :drive))
                 (factory-triage--short (plist-get tk :risk))
                 (factory-triage--short (plist-get tk :reward))
                 (or (plist-get tk :action) "")
-                (factory-triage--status tk))))
+                (factory-triage--status tk)
+                (or (plist-get tk :title) ""))))
+
+(defun factory-triage--by-level (col)
+  "Sort predicate for COL: high, med, low, then ungraded."
+  (lambda (a b)
+    (let ((rank (lambda (e) (or (seq-position '("high" "med" "low") (aref (cadr e) col)) 3))))
+      (< (funcall rank a) (funcall rank b)))))
 
 (defun factory-triage--refresh ()
   (setq tabulated-list-entries (mapcar #'factory-triage--row (factory-triage--visible))))
@@ -528,8 +554,12 @@ Regrades already graded ones; the reasons show on r."
 D sends the marked ones to an intake agent, ? shows a menu of every action.
 
 \\{factory-triage-mode-map}"
-  (setq tabulated-list-format [("Ticket" 7 t) ("Title" 44 t) ("Pri" 3 t) ("Drive" 5 t)
-                               ("Risk" 5 t) ("Rew" 5 t) ("Says" 6 t) ("Status" 11 t)]
+  ;; Title goes last: tabulated-list never truncates the last column, so
+  ;; it gets the rest of the window.  S sorts by the column at point.
+  (setq tabulated-list-format
+        (vector '("Ticket" 7 t) '("Filed" 10 t) '("Updated" 10 t) '("Pri" 3 t)
+                `("Drive" 5 ,(factory-triage--by-level 4)) `("Risk" 5 ,(factory-triage--by-level 5))
+                `("Rew" 5 ,(factory-triage--by-level 6)) '("Says" 6 t) '("Status" 11 t) '("Title" 0 t))
         tabulated-list-padding 2
         ;; Column names go in the buffer; the header line shows counts.
         tabulated-list-use-header-line nil
@@ -583,6 +613,7 @@ D sends the marked ones to an intake agent, ? shows a menu of every action.
    ["View"
     ("P" "Show / hide parked" factory-triage-toggle-hidden)
     ("g" "Refresh (gr in the table)" revert-buffer)
+    ("S" "Sort by column at point (again: reverse)" tabulated-list-sort)
     ("i" "Inbox" factory-inbox)
     ("e" "Browse the database (sqlite-mode)" factory-triage-open-db)]])
 

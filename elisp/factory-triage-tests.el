@@ -5,11 +5,13 @@
 (require 'ert)
 (require 'factory-triage)
 
-(defun factory-triage-test--record (id title desc)
+(defun factory-triage-test--record (id title desc &optional filed updated)
   `((id . ,(concat "rec" id))
+    (createdTime . ,(or filed "2026-01-01T00:00:00.000Z"))
     (fields (fldhgRd5K80aIvxTw . ,(format "[%s] %s" id title))
             (fld8J2OACjkyPSSZ8 . ,desc)
-            (fldOhw1lA3pVHzZCm . "Bug"))))
+            (fldOhw1lA3pVHzZCm . "Bug")
+            ,@(when updated `((fldBJLBTCLAtiqVPc . ,updated))))))
 
 (defmacro factory-triage-test--with-db (&rest body)
   (declare (indent 0))
@@ -134,6 +136,42 @@
           (factory-triage-grade)))
       (should (equal (mapcar (lambda (ids) (sort ids #'string<)) (nreverse graded))
                      '(("T2") ("T1" "T3")))))))
+
+(ert-deftest factory-triage-test-old-database-gets-date-columns ()
+  (factory-triage-test--with-db
+    (let ((db (sqlite-open factory-triage-db)))
+      (sqlite-execute db "CREATE TABLE tickets (id TEXT PRIMARY KEY, rec TEXT, title TEXT, type TEXT,
+ owner TEXT, description TEXT, hash TEXT, in_view INTEGER NOT NULL DEFAULT 0, fetched_at TEXT)")
+      (sqlite-execute db "INSERT INTO tickets (id, title) VALUES ('T9', 'old')")
+      (sqlite-close db))
+    (factory-triage--merge (list (factory-triage-test--record "T1" "A" "" "2026-03-01T10:00:00.000Z"
+                                                              "2026-12-01T10:00:00.000Z"))
+                           t)
+    (should (equal (factory-triage--get "T1" :filed_at) "2026-03-01T10:00:00.000Z"))
+    (should (equal (factory-triage--get "T1" :updated_at) "2026-12-01T10:00:00.000Z"))
+    (should (equal (factory-triage--get "T9" :title) "old"))
+    ;; Opening it again doesn't trip over the columns it now has.
+    (setq factory-triage--conn nil)
+    (should (factory-triage--ticket "T1"))))
+
+(ert-deftest factory-triage-test-default-order-and-level-sort ()
+  (factory-triage-test--with-db
+    (factory-triage--merge
+     (list (factory-triage-test--record "T1" "old, untouched" "" "2026-01-01T00:00:00.000Z")
+           (factory-triage-test--record "T2" "old, updated" "" "2026-01-01T00:00:00.000Z" "2026-12-10T00:00:00.000Z")
+           (factory-triage-test--record "T3" "graded" "" "2026-06-01T00:00:00.000Z"))
+     t)
+    (factory-triage--add-grade "T3" '(:priority 3 :drive "low"))
+    (with-temp-buffer
+      (factory-triage-mode)
+      (factory-triage--refresh)
+      ;; Graded first by priority, then most recently updated.
+      (should (equal (mapcar #'car tabulated-list-entries) '("T3" "T2" "T1")))
+      (let ((by-drive (factory-triage--by-level 4)))
+        (should (funcall by-drive (factory-triage--row (list :id "a" :drive "high"))
+                         (factory-triage--row (list :id "b" :drive "low"))))
+        (should-not (funcall by-drive (factory-triage--row (list :id "b"))
+                             (factory-triage--row (list :id "a" :drive "medium"))))))))
 
 ;;;; Keys
 
