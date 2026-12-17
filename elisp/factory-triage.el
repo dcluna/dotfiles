@@ -626,10 +626,11 @@ Regrades already graded ones; the reasons show on r."
   "?" #'factory-triage-dispatch)
 
 (defvar-keymap factory-triage--table-map
-  :doc "On table rows: vtable's own keys (S sort, { } width), under ours.
-vtable binds g to its own refresh, which would swallow evil's gg and
-gr there, so both are bound here too."
-  :parent factory-triage-mode-map
+  :doc "Extra keys on table rows, on top of vtable's (S sort, { } width).
+A row's keymap outranks evil and the Spacemacs leader, so it must stay
+this small: inheriting the mode map pulled in `special-mode-map', whose
+SPC scrolled instead of reaching the leader.  Only g is here, because
+vtable binds g to its own refresh and would swallow gg and gr."
   "g g" #'beginning-of-buffer
   "g r" #'revert-buffer)
 

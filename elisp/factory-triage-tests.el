@@ -218,6 +218,19 @@
     (run-hook-with-args 'factory-agent-state-functions "T1; DROP" '(("WORKSPACE" . "x")))
     (should (= 1 (caar (sqlite-select (factory-triage--db) "SELECT count(*) FROM workspaces"))))))
 
+(ert-deftest factory-triage-test-rows-keep-space-and-mode-keys ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T1" "A" "")) t)
+    (with-temp-buffer
+      (factory-triage-mode)
+      (factory-triage--render)
+      (factory-triage--goto-ticket "T1")
+      (let ((row-map (get-text-property (point) 'keymap)))
+        ;; Nothing on a row may claim SPC: it belongs to the leader.
+        (should-not (lookup-key row-map " "))
+        (should (eq (key-binding "t") 'factory-triage-tickets))
+        (should (eq (key-binding "S") 'vtable-sort-by-current-column))))))
+
 ;;;; Keys
 
 ;; A menu entry whose key differs from the table's would teach the wrong key.
@@ -270,6 +283,11 @@
       (should (eq (key-binding "gr") 'revert-buffer))
       (should (eq (key-binding "gg") 'beginning-of-buffer))
       (should (eq (key-binding "S") 'vtable-sort-by-current-column))
+      ;; Leader keys (SPC w ...) must resolve the same on a row as off it.
+      (let ((on-row (key-binding " ")))
+        (goto-char (point-min))
+        (should (equal on-row (key-binding " "))))
+      (factory-triage--goto-ticket "T1")
       (should (eq (key-binding "j") 'evil-next-visual-line)))))
 
 ;;; factory-triage-tests.el ends here
