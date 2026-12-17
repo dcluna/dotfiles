@@ -241,6 +241,8 @@ ON CONFLICT (id) DO UPDATE SET
 ;;   - new work session: you become Owner, State becomes In Process
 ;;   - PR in an agent's * State: one comment with its URL
 ;;   - all of a ticket's PRs merged (checked on refresh): In Process -> To Test
+;;   - c in the table: the same moves by hand, refused with the reason
+;;     when the rules forbid them
 
 (defconst factory-triage--state-field 'fldK4bvhlliaw70lo)
 
@@ -265,28 +267,59 @@ ON CONFLICT (id) DO UPDATE SET
 (defun factory-triage--fields (path)
   (alist-get 'fields (factory-triage--request "GET" path '(("returnFieldsByFieldId" "true")))))
 
-(defun factory-triage-claim (ticket)
-  "Make TICKET yours in Airtable: Owner and In Process, only where unset.
-A ticket someone else owns is left alone; ask them first."
-  (interactive (list (factory-triage--id)))
-  (let* ((path (factory-triage--record-path ticket))
-         (fields (factory-triage--fields path))
-         (owner-field (alist-get 'owner factory-triage--fields))
+(defun factory-triage--unmerged (ticket)
+  "Numbers of TICKET's recorded PRs that gh says aren't merged."
+  (let (open)
+    (pcase-dolist (`(,url ,number) (sqlite-select (factory--db) "SELECT url, number FROM prs WHERE ticket = ? AND merged_at IS NULL"
+                                                   (list ticket)))
+      (let ((at (with-temp-buffer
+                  (and (eql 0 (call-process "gh" nil '(t nil) nil "pr" "view" url "--json" "mergedAt" "-q" ".mergedAt"))
+                       (string-trim (buffer-string))))))
+        (if (and at (not (string-empty-p at)))
+            (sqlite-execute (factory--db) "UPDATE prs SET merged_at = ? WHERE ticket = ? AND url = ?" (list at ticket url))
+          (push number open))))
+    (nreverse open)))
+
+(defun factory-triage--changes (ticket to fields)
+  "Airtable FIELDS to change to move TICKET (now FIELDS) to state TO.
+Signals a `user-error' saying why when the rules forbid it."
+  (let* ((owner-field (alist-get 'owner factory-triage--fields))
          (owner (alist-get owner-field fields))
-         (state (alist-get factory-triage--state-field fields))
-         (me (factory-triage--me))
-         set)
-    (if (and owner (not (equal (alist-get 'id owner) me)))
-        (message "factory: %s belongs to %s; ask them before taking it" ticket (alist-get 'name owner))
-      (unless owner (push `(,owner-field (id . ,me)) set))
-      (when (or (null state) (member state factory-triage-unstarted-states))
-        (push `(,factory-triage--state-field . "In Process") set))
-      (when set (factory-triage--request "PATCH" path nil `((fields . ,set))))
-      (message "factory: %s in Airtable: %s" ticket
-               (if set (string-join (delq nil (list (unless owner "you own it")
-                                                    (and (assq factory-triage--state-field set) "In Process")))
-                                    ", ")
-                 "already yours, state kept")))))
+         (state (alist-get factory-triage--state-field fields)))
+    (pcase to
+      ("In Process"
+       (when (and owner (not (equal (alist-get 'id owner) (factory-triage--me))))
+         (user-error "factory: %s belongs to %s; ask them before taking it" ticket (alist-get 'name owner)))
+       (unless (or (null state) (equal state "In Process") (member state factory-triage-unstarted-states))
+         (user-error "factory: %s is %s; In Process would move it back" ticket state))
+       (append (unless owner `((,owner-field (id . ,(factory-triage--me)))))
+               (unless (equal state "In Process") `((,factory-triage--state-field . "In Process")))))
+      ("To Test"
+       (unless (equal state "In Process")
+         (user-error "factory: %s is %s; only In Process moves to To Test" ticket (or state "empty")))
+       (when-let* ((open (factory-triage--unmerged ticket)))
+         (user-error "factory: %s has unmerged PRs: %s" ticket
+                     (mapconcat (lambda (n) (format "#%s" n)) open " ")))
+       `((,factory-triage--state-field . "To Test")))
+      (_ (user-error "factory: no rule for %s" to)))))
+
+(defun factory-triage--set-state (ticket to)
+  (let* ((path (factory-triage--record-path ticket))
+         (set (factory-triage--changes ticket to (factory-triage--fields path))))
+    (if (not set)
+        (message "factory: %s is already %s and yours" ticket to)
+      (factory-triage--request "PATCH" path nil `((fields . ,set)))
+      (message "factory: %s is %s in Airtable%s" ticket to
+               (if (assq (alist-get 'owner factory-triage--fields) set) ", owned by you" "")))))
+
+(defun factory-triage-set-state (ticket to)
+  "Move TICKET's Airtable state to TO, when the rules allow:
+In Process from empty, Pending or Next (you become Owner if there's
+none; someone else's ticket is refused); To Test from In Process once
+all its recorded PRs are merged."
+  (interactive (list (factory-triage--id)
+                     (completing-read "Airtable state: " '("In Process" "To Test") nil t)))
+  (factory-triage--set-state ticket to))
 
 (defun factory-triage--post-prs (ticket)
   "Comment each of TICKET's PRs on its Airtable record, once."
@@ -304,9 +337,9 @@ A ticket someone else owns is left alone; ask them first."
   (when (zerop (caar (sqlite-select (factory--db) "SELECT count(*) FROM prs WHERE ticket = ? AND merged_at IS NULL"
                                     (list ticket))))
     (let ((path (factory-triage--record-path ticket)))
+      ;; Quietly skip what the rules forbid; you can still press c.
       (when (equal (alist-get factory-triage--state-field (factory-triage--fields path)) "In Process")
-        (factory-triage--request "PATCH" path nil `((fields (,factory-triage--state-field . "To Test"))))
-        (message "factory: %s merged; To Test in Airtable" ticket)))))
+        (factory-triage--set-state ticket "To Test")))))
 
 (defun factory-triage--check-merges ()
   "Ask gh, in the background, which recorded PRs were merged."
@@ -324,7 +357,7 @@ A ticket someone else owns is left alone; ask them first."
                            (factory-triage--merged ticket url at))))))))))
 
 (defun factory-triage--claim-quietly (ticket)
-  (with-demoted-errors "factory: Airtable: %S" (factory-triage-claim ticket)))
+  (with-demoted-errors "factory: Airtable: %S" (factory-triage--set-state ticket "In Process")))
 
 (defun factory-triage--post-prs-quietly (ticket)
   (with-demoted-errors "factory: Airtable: %S" (factory-triage--post-prs ticket)))
@@ -760,7 +793,7 @@ Regrades already graded ones; the reasons show on r."
   "d" #'factory-triage-review-draft
   "s" #'factory-triage-start-agent
   "w" #'factory-triage-workspace
-  "c" #'factory-triage-claim
+  "c" #'factory-triage-set-state
   "O" #'factory-triage-open-pr
   "o" #'factory-triage-browse
   "m" #'factory-triage-mark
@@ -829,7 +862,7 @@ S sorts by the column at point; column names stay in the header line.
     ("d" "Review drafted brief" factory-triage-review-draft)
     ("s" "Sessions: work / research" factory-triage-start-agent)
     ("w" "Its workspace (majutsu)" factory-triage-workspace)
-    ("c" "Claim in Airtable (owner, In Process)" factory-triage-claim)
+    ("c" "Airtable state: In Process / To Test" factory-triage-set-state)
     ("O" "Its pull request" factory-triage-open-pr)
     ("o" "Open in Airtable" factory-triage-browse)]
    ["Funnel"
