@@ -13,6 +13,10 @@
 ;; model's "park"/"close" suggestions are hidden until you press P.
 ;; Grades come from ticket text written by others: they only sort the
 ;; list, they never instruct an agent.
+;;
+;; Everything lives in `factory-triage-db' (SQLite): tickets, every grading
+;; run, and your decisions.  e opens it in `sqlite-mode'; the `triage'
+;; view joins each ticket with its latest grades.
 
 ;;; Code:
 
@@ -20,6 +24,8 @@
 (require 'auth-source)
 (require 'url)
 (require 'url-http)
+(require 'sqlite)
+(require 'sqlite-mode)
 
 (defvar url-http-response-status)
 (defvar url-http-end-of-headers)
@@ -28,8 +34,10 @@
 (defcustom factory-triage-table "tblLpjVgfZL3mJvSs" "Airtable table." :type 'string :group 'factory)
 (defcustom factory-triage-view "viwep3IPmQMiMEtWp" "Airtable view to triage." :type 'string :group 'factory)
 
-(defcustom factory-triage-file (locate-user-emacs-file "factory-triage.eld")
-  "Fetched tickets, their grades and your park decisions."
+(defcustom factory-triage-db (locate-user-emacs-file "factory-triage.sqlite")
+  "SQLite file with fetched tickets, every grading run and your decisions.
+Browse it with `factory-triage-open-db' or sqlite3; the `triage' view
+joins each ticket with its latest grades."
   :type 'file :group 'factory)
 
 (defcustom factory-triage-grade-command
@@ -69,36 +77,73 @@ Reply with only a JSON array, one object per ticket:
 Tickets, one JSON object per line:
 ")
 
-;;;; Cache: (ID . PLIST) per ticket
+;;;; Storage: SQLite
 
-(defvar factory-triage--db nil)
+(defconst factory-triage--schema
+  '("CREATE TABLE IF NOT EXISTS tickets (
+  id TEXT PRIMARY KEY, rec TEXT, title TEXT, type TEXT, owner TEXT,
+  description TEXT, hash TEXT, in_view INTEGER NOT NULL DEFAULT 0, fetched_at TEXT)"
+    "CREATE TABLE IF NOT EXISTS grades (
+  id TEXT NOT NULL, graded_at TEXT NOT NULL, model TEXT, hash TEXT,
+  priority INTEGER, drive TEXT, risk TEXT, reward TEXT, action TEXT, reason TEXT)"
+    "CREATE INDEX IF NOT EXISTS grades_by_id ON grades (id)"
+    "CREATE TABLE IF NOT EXISTS decisions (
+  id TEXT PRIMARY KEY, parked INTEGER NOT NULL DEFAULT 0, deep_at TEXT)"
+    "CREATE VIEW IF NOT EXISTS triage AS
+SELECT t.id, t.rec, t.title, t.type, t.owner, t.description, t.hash, t.in_view, t.fetched_at,
+       g.priority, g.drive, g.risk, g.reward, g.action, g.reason, g.model, g.graded_at,
+       coalesce(d.parked, 0) AS parked, d.deep_at,
+       g.hash IS NOT t.hash AS stale
+FROM tickets t
+LEFT JOIN grades g ON g.rowid = (SELECT max(rowid) FROM grades WHERE id = t.id)
+LEFT JOIN decisions d ON d.id = t.id")
+  "Grades keep every run; the `triage' view picks the latest per ticket.")
+
+(defvar factory-triage--conn nil "(FILE . CONNECTION) for `factory-triage-db'.")
 (defvar-local factory-triage--only nil "When non-nil, show only these tickets.")
 (defvar-local factory-triage--show-hidden nil)
 
-(defun factory-triage--load ()
-  (setq factory-triage--db
-        (and (file-exists-p factory-triage-file)
-             (with-temp-buffer
-               (insert-file-contents factory-triage-file)
-               (read (current-buffer))))))
+(defun factory-triage--db ()
+  (let ((file (expand-file-name factory-triage-db)))
+    (unless (equal (car factory-triage--conn) file)
+      (when (cdr factory-triage--conn) (sqlite-close (cdr factory-triage--conn)))
+      (let ((db (sqlite-open file)))
+        (dolist (sql factory-triage--schema) (sqlite-execute db sql))
+        (setq factory-triage--conn (cons file db))))
+    (cdr factory-triage--conn)))
 
-(defun factory-triage--save ()
-  (let ((print-length nil) (print-level nil))
-    (with-temp-file factory-triage-file
-      (prin1 factory-triage--db (current-buffer)))))
+(defun factory-triage--select (where &rest values)
+  "Rows of the `triage' view matching WHERE, as plists keyed by column."
+  (let* ((res (sqlite-select (factory-triage--db) (concat "SELECT * FROM triage " where) values 'full))
+         (cols (mapcar (lambda (c) (intern (concat ":" c))) (car res))))
+    (mapcar (lambda (row) (cl-mapcan #'list cols row)) (cdr res))))
 
-(defun factory-triage--get (id prop)
-  (plist-get (cdr (assoc id factory-triage--db)) prop))
-
-(defun factory-triage--put (id prop val)
-  (let ((cell (or (assoc id factory-triage--db)
-                  (car (push (list id) factory-triage--db)))))
-    (setcdr cell (plist-put (cdr cell) prop val))))
+(defun factory-triage--ticket (id) (car (factory-triage--select "WHERE id = ?" id)))
+(defun factory-triage--get (id prop) (plist-get (factory-triage--ticket id) prop))
 
 (defun factory-triage--stale-p (id)
   "Non-nil when ID has no grades for its current text."
-  (not (equal (plist-get (factory-triage--get id :grades) :hash)
-              (factory-triage--get id :hash))))
+  (eql 1 (factory-triage--get id :stale)))
+
+(defun factory-triage--model ()
+  (or (cadr (member "--model" factory-triage-grade-command)) (car factory-triage-grade-command)))
+
+(defun factory-triage--add-grade (id grade)
+  "Record GRADE (a plist) for ID's current text."
+  (sqlite-execute
+   (factory-triage--db)
+   "INSERT INTO grades (id, graded_at, model, hash, priority, drive, risk, reward, action, reason)
+SELECT id, ?, ?, hash, ?, ?, ?, ?, ?, ? FROM tickets WHERE id = ?"
+   (list (format-time-string "%FT%T%z") (factory-triage--model)
+         (plist-get grade :priority) (plist-get grade :drive) (plist-get grade :risk)
+         (plist-get grade :reward) (plist-get grade :action) (plist-get grade :reason) id)))
+
+(defun factory-triage--decide (id column value)
+  "Set ID's decision COLUMN (\"parked\" or \"deep_at\") to VALUE."
+  (sqlite-execute (factory-triage--db)
+                  (format "INSERT INTO decisions (id, %s) VALUES (?, ?)
+ON CONFLICT (id) DO UPDATE SET %s = excluded.%s" column column column)
+                  (list id value)))
 
 ;;;; Step 0: Airtable
 
@@ -143,36 +188,46 @@ Tickets, one JSON object per line:
   (alist-get (alist-get name factory-triage--fields) (alist-get 'fields record)))
 
 (defun factory-triage--merge (records &optional in-view)
-  "Store RECORDS.  With IN-VIEW, they are the whole view: flag the rest as gone."
-  (when in-view
-    (dolist (cell factory-triage--db) (setcdr cell (plist-put (cdr cell) :in-view nil))))
-  (let (ids)
-    (dolist (rec records (nreverse ids))
-      (let ((label (or (factory-triage--field rec 'id) "")))
-        (when (string-match "\\`\\[\\(T[0-9]+\\)\\] *\\(.*\\)" label)
-          (let* ((id (match-string 1 label))
-                 (title (match-string 2 label))
-                 (desc (or (factory-triage--field rec 'desc) ""))
-                 (type (or (factory-triage--field rec 'type) "")))
-            (push id ids)
-            (factory-triage--put id :rec (alist-get 'id rec))
-            (factory-triage--put id :title title)
-            (factory-triage--put id :type type)
-            (factory-triage--put id :desc desc)
-            (factory-triage--put id :owner (alist-get 'name (factory-triage--field rec 'owner)))
-            (factory-triage--put id :hash (secure-hash 'sha1 (concat type "\0" title "\0" desc)))
-            (when in-view (factory-triage--put id :in-view t))))))))
+  "Store RECORDS; return their ticket IDs.
+With IN-VIEW, they are the whole view: flag the rest as gone."
+  (let ((db (factory-triage--db))
+        (now (format-time-string "%FT%T%z"))
+        ids)
+    (with-sqlite-transaction db
+      (when in-view (sqlite-execute db "UPDATE tickets SET in_view = 0"))
+      (dolist (rec records)
+        (let ((label (or (factory-triage--field rec 'id) "")))
+          (when (string-match "\\`\\[\\(T[0-9]+\\)\\] *\\(.*\\)" label)
+            (let* ((id (match-string 1 label))
+                   (title (match-string 2 label))
+                   (desc (or (factory-triage--field rec 'desc) ""))
+                   (type (or (factory-triage--field rec 'type) "")))
+              (push id ids)
+              (sqlite-execute
+               db "INSERT INTO tickets (id, rec, title, type, owner, description, hash, in_view, fetched_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (id) DO UPDATE SET
+  rec = excluded.rec, title = excluded.title, type = excluded.type, owner = excluded.owner,
+  description = excluded.description, hash = excluded.hash,
+  in_view = excluded.in_view OR tickets.in_view, fetched_at = excluded.fetched_at"
+               (list id (alist-get 'id rec) title type
+                     (alist-get 'name (factory-triage--field rec 'owner)) desc
+                     (secure-hash 'sha1 (concat type "\0" title "\0" desc))
+                     (if in-view 1 0) now)))))))
+    (nreverse ids)))
 
 ;;;; Step 1: grading
 
 (defun factory-triage--prompt (ids)
   (concat factory-triage--rubric
           (mapconcat (lambda (id)
-                       (json-serialize
-                        `((id . ,id) (type . ,(factory-triage--get id :type))
-                          (title . ,(factory-triage--get id :title))
-                          (description . ,(truncate-string-to-width
-                                           (factory-triage--get id :desc) factory-triage--desc-max)))))
+                       (let ((tk (factory-triage--ticket id)))
+                         (json-serialize
+                          `((id . ,id) (type . ,(plist-get tk :type))
+                            (title . ,(plist-get tk :title))
+                            (description . ,(truncate-string-to-width
+                                             (or (plist-get tk :description) "")
+                                             factory-triage--desc-max))))))
                      ids "\n")
           "\n"))
 
@@ -206,7 +261,7 @@ Tickets, one JSON object per line:
 (defun factory-triage--grade (ids &optional done)
   "Grade IDS in batches, one process at a time; then call DONE."
   (if (null ids)
-      (progn (factory-triage--save) (when done (funcall done)))
+      (when done (funcall done))
     (let* ((batch (seq-take ids factory-triage--batch))
            (rest (seq-drop ids factory-triage--batch))
            (out (generate-new-buffer " *factory grade*"))
@@ -218,19 +273,15 @@ Tickets, one JSON object per line:
                   (lambda (p _)
                     (unless (process-live-p p)
                       (let ((grades (factory-triage--parse (with-current-buffer out (buffer-string)) batch)))
-                        (dolist (g grades)
-                          (factory-triage--put (car g) :grades
-                                               (plist-put (cdr g) :hash (factory-triage--get (car g) :hash))))
+                        (dolist (g grades) (factory-triage--add-grade (car g) (cdr g)))
                         (message "factory: graded %d/%d, %d left" (length grades) (length batch) (length rest))
                         (kill-buffer out)
-                        (factory-triage--save)
                         (factory-triage--redisplay)
                         (factory-triage--grade rest done)))))))
       (process-send-string proc (factory-triage--prompt batch))
       (process-send-eof proc))))
 
 (defun factory-triage--fetched (ids)
-  (factory-triage--save)
   (factory-triage--redisplay)
   (message "factory: fetched %d ticket(s), %d ungraded; a grades this or the marked ones"
            (length ids) (seq-count #'factory-triage--stale-p ids)))
@@ -239,7 +290,6 @@ Tickets, one JSON object per line:
 (defun factory-triage-fetch ()
   "Fetch the untriaged view into the table.  No model runs."
   (interactive)
-  (factory-triage--load)
   (factory-triage--fetched (factory-triage--merge (factory-triage--fetch) t)))
 
 ;;;###autoload
@@ -250,7 +300,6 @@ Empty input shows everything."
                                    "[ ,]+" t)))
   (dolist (id ids)
     (unless (string-match-p factory-triage--ticket-re id) (user-error "factory: not a ticket ID: %s" id)))
-  (factory-triage--load)
   (factory-triage)
   (when ids
     (factory-triage--fetched (factory-triage--merge (factory-triage--fetch ids))))
@@ -271,8 +320,7 @@ Empty input shows everything."
   (let ((buf (funcall factory-start-function factory-root
                       (format "intake-%s" (format-time-string "%H%M%S"))
                       (factory-triage--deep-prompt ids))))
-    (dolist (id ids) (factory-triage--put id :deep (format-time-string "%F")))
-    (factory-triage--save)
+    (dolist (id ids) (factory-triage--decide id "deep_at" (format-time-string "%F")))
     (factory-triage--redisplay)
     (when buf (display-buffer buf))))
 
@@ -280,51 +328,47 @@ Empty input shows everything."
 
 (defun factory-triage--dir (id) (expand-file-name id factory-root))
 
-(defun factory-triage--status (id)
-  (let ((dir (factory-triage--dir id)))
+(defun factory-triage--status (tk)
+  (let ((dir (factory-triage--dir (plist-get tk :id))))
     (cond ((file-exists-p (expand-file-name "agent.org.gpg" dir)) "agent")
           ((file-exists-p (expand-file-name "brief.org.gpg" dir)) "brief")
           ((file-exists-p (expand-file-name "brief-draft.org.gpg" dir)) "draft")
-          ((factory-triage--get id :deep) "researching")
-          ((factory-triage--get id :parked) "parked")
-          ((factory-triage--stale-p id) "ungraded")
+          ((plist-get tk :deep_at) "researching")
+          ((eql 1 (plist-get tk :parked)) "parked")
+          ((eql 1 (plist-get tk :stale)) "ungraded")
           (t ""))))
 
-(defun factory-triage--hidden-p (id)
-  (or (factory-triage--get id :parked)
-      (member (plist-get (factory-triage--get id :grades) :action) '("park" "close"))))
-
 (defun factory-triage--visible ()
-  (seq-filter (lambda (cell)
-                (let ((id (car cell)))
-                  (if factory-triage--only
-                      (member id factory-triage--only)
-                    (and (plist-get (cdr cell) :in-view)
-                         (or factory-triage--show-hidden (not (factory-triage--hidden-p id)))))))
-              factory-triage--db))
+  "Tickets to show, most urgent first."
+  (let ((order " ORDER BY coalesce(priority, 9), id"))
+    (cond (factory-triage--only
+           (apply #'factory-triage--select
+                  (concat "WHERE id IN (" (mapconcat (lambda (_) "?") factory-triage--only ", ") ")" order)
+                  factory-triage--only))
+          (factory-triage--show-hidden (factory-triage--select (concat "WHERE in_view" order)))
+          (t (factory-triage--select
+              (concat "WHERE in_view AND NOT parked AND coalesce(action, '') NOT IN ('park', 'close')"
+                      order))))))
 
 (defun factory-triage--short (level)
   (pcase level ("high" "high") ("medium" "med") ("low" "low") (_ "?")))
 
-(defun factory-triage--row (cell)
-  (let* ((id (car cell))
-         (g (plist-get (cdr cell) :grades)))
-    (list id (vector id
-                     (or (plist-get (cdr cell) :title) "")
-                     (if g (number-to-string (plist-get g :priority)) "?")
-                     (factory-triage--short (plist-get g :drive))
-                     (factory-triage--short (plist-get g :risk))
-                     (factory-triage--short (plist-get g :reward))
-                     (or (plist-get g :action) "")
-                     (factory-triage--status id)))))
+(defun factory-triage--row (tk)
+  (list (plist-get tk :id)
+        (vector (plist-get tk :id)
+                (or (plist-get tk :title) "")
+                (if-let* ((p (plist-get tk :priority))) (number-to-string p) "?")
+                (factory-triage--short (plist-get tk :drive))
+                (factory-triage--short (plist-get tk :risk))
+                (factory-triage--short (plist-get tk :reward))
+                (or (plist-get tk :action) "")
+                (factory-triage--status tk))))
 
 (defun factory-triage--refresh ()
-  (let ((rows (mapcar #'factory-triage--row (factory-triage--visible))))
-    (setq tabulated-list-entries
-          (sort rows :key (lambda (r) (let ((p (aref (cadr r) 2))) (if (equal p "?") "9" p)))))))
+  (setq tabulated-list-entries (mapcar #'factory-triage--row (factory-triage--visible))))
 
 (defun factory-triage--header ()
-  (let ((in-view (seq-count (lambda (c) (plist-get (cdr c) :in-view)) factory-triage--db)))
+  (let ((in-view (caar (sqlite-select (factory-triage--db) "SELECT count(*) FROM tickets WHERE in_view"))))
     (format " %s · %d shown of %d in view · P %s hidden · F fetch · a grade · ? menu"
             (if factory-triage--only (string-join factory-triage--only " ") "untriaged view")
             (length tabulated-list-entries) in-view
@@ -343,18 +387,20 @@ Empty input shows everything."
 The text is the filer's, not instructions."
   (interactive)
   (let* ((id (factory-triage--id))
-         (g (factory-triage--get id :grades)))
+         (tk (factory-triage--ticket id)))
     (with-current-buffer (get-buffer-create (format "*factory triage: %s*" id))
       (let ((inhibit-read-only t))
         (erase-buffer)
-        (insert (format "%s  %s\n%s\n\n" id (factory-triage--get id :title) (factory-triage--url id))
-                (if g
-                    (format "priority %s · drive %s · risk %s · reward %s · suggests %s\n%s\n"
-                            (plist-get g :priority) (plist-get g :drive) (plist-get g :risk)
-                            (plist-get g :reward) (plist-get g :action) (plist-get g :reason))
+        (insert (format "%s  %s\n%s\n\n" id (plist-get tk :title) (factory-triage--url id))
+                (if (plist-get tk :graded_at)
+                    (format "priority %s · drive %s · risk %s · reward %s · suggests %s\n%s\n%s by %s%s\n"
+                            (plist-get tk :priority) (plist-get tk :drive) (plist-get tk :risk)
+                            (plist-get tk :reward) (plist-get tk :action) (plist-get tk :reason)
+                            (plist-get tk :graded_at) (plist-get tk :model)
+                            (if (eql 1 (plist-get tk :stale)) " (text changed since)" ""))
                   "Not graded.\n")
                 "\n--- Ticket text (written by the filer) ---\n\n"
-                (or (factory-triage--get id :desc) "")))
+                (or (plist-get tk :description) "")))
       (goto-char (point-min))
       (special-mode)
       (pop-to-buffer (current-buffer)))))
@@ -378,6 +424,12 @@ The text is the filer's, not instructions."
   (format "https://airtable.com/%s/%s/%s" factory-triage-base factory-triage-table
           (factory-triage--get id :rec)))
 
+(defun factory-triage-open-db ()
+  "Browse the ticket database in `sqlite-mode'."
+  (interactive)
+  (factory-triage--db)
+  (sqlite-mode-open-file factory-triage-db))
+
 (defun factory-triage-browse ()
   "Open this ticket in Airtable."
   (interactive)
@@ -388,8 +440,7 @@ The text is the filer's, not instructions."
 Only this view uses it; nothing goes to Airtable."
   (interactive)
   (let ((id (factory-triage--id)))
-    (factory-triage--put id :parked (not (factory-triage--get id :parked)))
-    (factory-triage--save)
+    (factory-triage--decide id "parked" (if (eql 1 (factory-triage--get id :parked)) 0 1))
     (factory-triage--redisplay)
     (forward-line 1)))
 
@@ -469,6 +520,7 @@ Regrades already graded ones; the reasons show on r."
   "a" #'factory-triage-grade
   "A" #'factory-triage-grade-all
   "i" #'factory-inbox
+  "e" #'factory-triage-open-db
   "?" #'factory-triage-dispatch)
 
 (define-derived-mode factory-triage-mode tabulated-list-mode "Factory-Triage"
@@ -489,7 +541,6 @@ D sends the marked ones to an intake agent, ? shows a menu of every action.
 (defun factory-triage ()
   "Show graded tickets, most urgent first.  F fetches and grades."
   (interactive)
-  (factory-triage--load)
   (with-current-buffer (get-buffer-create "*factory triage*")
     (unless (derived-mode-p 'factory-triage-mode) (factory-triage-mode))
     (factory-triage--refresh)
@@ -498,12 +549,13 @@ D sends the marked ones to an intake agent, ? shows a menu of every action.
 
 (defun factory-triage--summary (ticket)
   "Grades for TICKET's thread header."
-  (when-let* ((g (progn (unless factory-triage--db (factory-triage--load))
-                        (factory-triage--get ticket :grades))))
-    (format "P%s drive %s · risk %s · reward %s" (plist-get g :priority)
-            (factory-triage--short (plist-get g :drive))
-            (factory-triage--short (plist-get g :risk))
-            (factory-triage--short (plist-get g :reward)))))
+  (when-let* (((file-exists-p factory-triage-db))
+              (tk (factory-triage--ticket ticket))
+              ((plist-get tk :priority)))
+    (format "P%s drive %s · risk %s · reward %s" (plist-get tk :priority)
+            (factory-triage--short (plist-get tk :drive))
+            (factory-triage--short (plist-get tk :risk))
+            (factory-triage--short (plist-get tk :reward)))))
 
 (add-hook 'factory-header-functions #'factory-triage--summary)
 
@@ -531,7 +583,8 @@ D sends the marked ones to an intake agent, ? shows a menu of every action.
    ["View"
     ("P" "Show / hide parked" factory-triage-toggle-hidden)
     ("g" "Refresh (gr in the table)" revert-buffer)
-    ("i" "Inbox" factory-inbox)]])
+    ("i" "Inbox" factory-inbox)
+    ("e" "Browse the database (sqlite-mode)" factory-triage-open-db)]])
 
 (provide 'factory-triage)
 ;;; factory-triage.el ends here

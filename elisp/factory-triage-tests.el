@@ -14,10 +14,15 @@
 (defmacro factory-triage-test--with-db (&rest body)
   (declare (indent 0))
   `(let* ((home (make-temp-file "ft" t))
-          (factory-triage-file (expand-file-name "db.eld" home))
+          (factory-triage-db (expand-file-name "triage.sqlite" home))
           (factory-root (file-name-as-directory (expand-file-name "root" home)))
-          (factory-triage--db nil))
-     (unwind-protect (progn ,@body) (delete-directory home t))))
+          (factory-triage--conn nil))
+     (unwind-protect (progn ,@body)
+       (when (cdr factory-triage--conn) (sqlite-close (cdr factory-triage--conn)))
+       (delete-directory home t))))
+
+(defconst factory-triage-test--grade
+  "[{\"id\":\"T1\",\"priority\":2,\"drive\":\"high\",\"risk\":\"low\",\"reward\":\"medium\",\"action\":\"deep\",\"reason\":\"x\"}]")
 
 (ert-deftest factory-triage-test-only-changed-tickets-need-grading ()
   (factory-triage-test--with-db
@@ -26,13 +31,28 @@
                                           t)
                    '("T1" "T2")))
     (should (factory-triage--stale-p "T1"))
-    (dolist (g (factory-triage--parse "[{\"id\":\"T1\",\"priority\":2,\"drive\":\"high\",\"risk\":\"low\",\"reward\":\"medium\",\"action\":\"deep\",\"reason\":\"x\"}]" '("T1")))
-      (factory-triage--put (car g) :grades (plist-put (cdr g) :hash (factory-triage--get (car g) :hash))))
+    (dolist (g (factory-triage--parse factory-triage-test--grade '("T1")))
+      (factory-triage--add-grade (car g) (cdr g)))
     (should-not (factory-triage--stale-p "T1"))
     (factory-triage--merge (list (factory-triage-test--record "T1" "Crash" "boom, again")) t)
     (should (factory-triage--stale-p "T1"))
     ;; T2 left the view.
-    (should-not (factory-triage--get "T2" :in-view))))
+    (should (eql 0 (factory-triage--get "T2" :in_view)))))
+
+(ert-deftest factory-triage-test-grades-keep-history ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T1" "Crash" "boom")) t)
+    (factory-triage--add-grade "T1" '(:priority 3 :drive "low" :action "park"))
+    (factory-triage--add-grade "T1" '(:priority 1 :drive "high" :action "deep"))
+    (should (equal (sqlite-select (factory-triage--db) "SELECT priority FROM grades ORDER BY rowid")
+                   '((3) (1))))
+    (should (eql 1 (factory-triage--get "T1" :priority)))
+    (should (equal (factory-triage--get "T1" :model) "haiku"))
+    ;; A refetch with the same text keeps them; your decisions sit apart.
+    (factory-triage--decide "T1" "parked" 1)
+    (factory-triage--merge (list (factory-triage-test--record "T1" "Crash" "boom")) t)
+    (should-not (factory-triage--stale-p "T1"))
+    (should (eql 1 (factory-triage--get "T1" :parked)))))
 
 (ert-deftest factory-triage-test-parse-drops-bad-entries ()
   (let* ((wrapped (json-serialize
@@ -75,18 +95,19 @@
 (ert-deftest factory-triage-test-hides-parked-and-suggested-park ()
   (factory-triage-test--with-db
     (factory-triage--merge (mapcar (lambda (id) (factory-triage-test--record id id "")) '("T1" "T2" "T3")) t)
-    (factory-triage--put "T2" :parked t)
-    (factory-triage--put "T3" :grades '(:priority 4 :action "close"))
+    (factory-triage--decide "T2" "parked" 1)
+    (factory-triage--add-grade "T3" '(:priority 4 :action "close"))
     (with-temp-buffer
       (factory-triage-mode)
-      (should (equal (mapcar #'car (factory-triage--visible)) '("T1")))
+      (should (equal (mapcar (lambda (tk) (plist-get tk :id)) (factory-triage--visible)) '("T1")))
       (setq factory-triage--show-hidden t)
       (should (equal (length (factory-triage--visible)) 3))
       (setq factory-triage--only '("T2"))
-      (should (equal (mapcar #'car (factory-triage--visible)) '("T2"))))))
+      (should (equal (mapcar (lambda (tk) (plist-get tk :id)) (factory-triage--visible)) '("T2"))))))
 
 (ert-deftest factory-triage-test-deep-sends-only-validated-ids ()
   (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T1" "A" "")) t)
     (let (started)
       (let ((factory-start-function (lambda (_dir name prompt) (setq started (list name prompt)) nil)))
         (should-error (factory-triage-deep '("T1" "T2; rm -rf ~")) :type 'user-error)
@@ -94,7 +115,7 @@
         (factory-triage-deep '("T1" "T2")))
       (should (string-prefix-p "intake-" (car started)))
       (should (equal (cadr started) (factory-triage--deep-prompt '("T1" "T2"))))
-      (should (factory-triage--get "T1" :deep)))))
+      (should (factory-triage--get "T1" :deep_at)))))
 
 (ert-deftest factory-triage-test-grade-takes-marked-or-current ()
   (factory-triage-test--with-db
