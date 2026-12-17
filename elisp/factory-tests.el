@@ -85,6 +85,51 @@ Which one?
   (should (equal (factory--defang-draft "# -*- eval: (evil) -*-\n# Local Variables:\n* Goal\n")
                  "# disabled # -*- eval: (evil) -*-\n# disabled # Local Variables:\n* Goal\n")))
 
+;;;; Agent state and workspaces
+
+(defconst factory-test--state "* State
+:PROPERTIES:
+:WORKSPACE: %s
+:BOOKMARK:  t1-fix
+:STACK:
+:LAST_SEQ:  3
+:END:
+* DECIDE x
+:PROPERTIES:
+:ID: decide-1
+:END:
+")
+
+(ert-deftest factory-test-agent-state-parse ()
+  (should (equal (factory--agent-state (format factory-test--state "~/Projects/api_t1"))
+                 '(("WORKSPACE" . "~/Projects/api_t1") ("BOOKMARK" . "t1-fix") ("LAST_SEQ" . "3"))))
+  (should-not (factory--agent-state "* DECIDE no state here\n")))
+
+(ert-deftest factory-test-workspace-must-be-jj-under-a-root ()
+  (let* ((home (make-temp-file "fw" t))
+         (factory-workspace-roots (list (expand-file-name "projects/" home)))
+         (good (expand-file-name "projects/api_t1/" home))
+         (plain (expand-file-name "projects/no-jj/" home))
+         (outside (expand-file-name "elsewhere/api/" home)))
+    (unwind-protect
+        (progn
+          (make-directory (expand-file-name ".jj" good) t)
+          (make-directory plain t)
+          (make-directory (expand-file-name ".jj" outside) t)
+          (should (equal (factory--workspace `(("WORKSPACE" . ,good))) good))
+          (should-not (factory--workspace `(("WORKSPACE" . ,plain))))
+          (should-not (factory--workspace `(("WORKSPACE" . ,outside))))
+          (should-not (factory--workspace `(("WORKSPACE" . ,(concat good "../../elsewhere/api/"))))))
+      (delete-directory home t))))
+
+(ert-deftest factory-test-agent-state-reaches-hooks ()
+  (let ((factory--agent-states (make-hash-table :test #'equal))
+        (seen nil))
+    (let ((factory-agent-state-functions (list (lambda (ticket state) (push (cons ticket state) seen)))))
+      (factory--note-agent-text "/tmp/factory/T7/" (format factory-test--state "~/x")))
+    (should (equal (caar seen) "T7"))
+    (should (equal (alist-get "BOOKMARK" (cdar seen) nil nil #'equal) "t1-fix"))))
+
 ;;;; GPG, in a throwaway keyring
 
 (defun factory-test--gen-key (ctx email)

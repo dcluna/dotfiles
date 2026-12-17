@@ -197,6 +197,27 @@
       (factory-triage--render)
       (should (equal (factory-triage--id) "T2")))))
 
+(ert-deftest factory-triage-test-workspaces-recorded-from-agent-state ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T1" "A" "")) t)
+    (run-hook-with-args 'factory-agent-state-functions "T1"
+                        '(("WORKSPACE" . "~/Projects/api_t1") ("BOOKMARK" . "t1-fix")))
+    (should (equal (factory-triage--get "T1" :workspace) "~/Projects/api_t1"))
+    (should (equal (factory-triage--get "T1" :bookmark) "t1-fix"))
+    (let ((stamp (caar (sqlite-select (factory-triage--db) "SELECT updated_at FROM workspaces"))))
+      ;; Unchanged state keeps the time; a change moves it.
+      (sqlite-execute (factory-triage--db) "UPDATE workspaces SET updated_at = 'then'")
+      (run-hook-with-args 'factory-agent-state-functions "T1"
+                          '(("WORKSPACE" . "~/Projects/api_t1") ("BOOKMARK" . "t1-fix")))
+      (should (equal (caar (sqlite-select (factory-triage--db) "SELECT updated_at FROM workspaces")) "then"))
+      (run-hook-with-args 'factory-agent-state-functions "T1"
+                          '(("WORKSPACE" . "~/Projects/api_t1") ("BOOKMARK" . "t1-fix-2")))
+      (should-not (equal (caar (sqlite-select (factory-triage--db) "SELECT updated_at FROM workspaces")) "then"))
+      (should stamp))
+    ;; Junk ticket names are ignored.
+    (run-hook-with-args 'factory-agent-state-functions "T1; DROP" '(("WORKSPACE" . "x")))
+    (should (= 1 (caar (sqlite-select (factory-triage--db) "SELECT count(*) FROM workspaces"))))))
+
 ;;;; Keys
 
 ;; A menu entry whose key differs from the table's would teach the wrong key.

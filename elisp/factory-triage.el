@@ -91,6 +91,8 @@ Tickets, one JSON object per line:
     "CREATE INDEX IF NOT EXISTS grades_by_id ON grades (id)"
     "CREATE TABLE IF NOT EXISTS decisions (
   id TEXT PRIMARY KEY, parked INTEGER NOT NULL DEFAULT 0, deep_at TEXT)"
+    "CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY, workspace TEXT, bookmark TEXT, stack TEXT, updated_at TEXT)"
     ;; Columns added after the first release, for databases made before them.
     "ALTER TABLE tickets ADD COLUMN filed_at TEXT"
     "ALTER TABLE tickets ADD COLUMN updated_at TEXT"
@@ -101,10 +103,12 @@ SELECT t.id, t.rec, t.title, t.type, t.owner, t.description, t.hash, t.in_view, 
        t.filed_at, t.updated_at,
        g.priority, g.drive, g.risk, g.reward, g.action, g.reason, g.model, g.graded_at,
        coalesce(d.parked, 0) AS parked, d.deep_at,
+       w.workspace, w.bookmark, w.stack,
        g.hash IS NOT t.hash AS stale
 FROM tickets t
 LEFT JOIN grades g ON g.rowid = (SELECT max(rowid) FROM grades WHERE id = t.id)
-LEFT JOIN decisions d ON d.id = t.id")
+LEFT JOIN decisions d ON d.id = t.id
+LEFT JOIN workspaces w ON w.id = t.id")
   "Grades keep every run; the `triage' view picks the latest per ticket.")
 
 (defvar factory-triage--conn nil "(FILE . CONNECTION) for `factory-triage-db'.")
@@ -150,6 +154,24 @@ SELECT id, ?, ?, hash, ?, ?, ?, ?, ?, ? FROM tickets WHERE id = ?"
    (list (format-time-string "%FT%T%z") (factory-triage--model)
          (plist-get grade :priority) (plist-get grade :drive) (plist-get grade :risk)
          (plist-get grade :reward) (plist-get grade :action) (plist-get grade :reason) id)))
+
+(defun factory-triage--record-state (ticket state)
+  "Keep TICKET's workspace, bookmark and stack from its agent's * State.
+`updated_at' moves only when one of them changes."
+  (when (string-match-p "\\`[A-Za-z0-9_-]+\\'" ticket)
+    (let ((get (lambda (key) (alist-get key state nil nil #'equal))))
+      (sqlite-execute
+       (factory-triage--db)
+       "INSERT INTO workspaces (id, workspace, bookmark, stack, updated_at) VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (id) DO UPDATE SET
+  workspace = excluded.workspace, bookmark = excluded.bookmark, stack = excluded.stack,
+  updated_at = excluded.updated_at
+WHERE workspace IS NOT excluded.workspace OR bookmark IS NOT excluded.bookmark
+   OR stack IS NOT excluded.stack"
+       (list ticket (funcall get "WORKSPACE") (funcall get "BOOKMARK") (funcall get "STACK")
+             (format-time-string "%FT%T%z"))))))
+
+(add-hook 'factory-agent-state-functions #'factory-triage--record-state)
 
 (defun factory-triage--decide (id column value)
   "Set ID's decision COLUMN (\"parked\" or \"deep_at\") to VALUE."
@@ -572,6 +594,11 @@ Regrades already graded ones; the reasons show on r."
   (interactive)
   (factory-review-draft (factory-triage--dir (factory-triage--id))))
 
+(defun factory-triage-workspace ()
+  "Open this ticket's workspace in majutsu."
+  (interactive)
+  (factory-open-workspace (factory-triage--dir (factory-triage--id))))
+
 (defun factory-triage-start-agent ()
   "Start this ticket's agent."
   (interactive)
@@ -583,6 +610,7 @@ Regrades already graded ones; the reasons show on r."
   "b" #'factory-triage-brief
   "d" #'factory-triage-review-draft
   "s" #'factory-triage-start-agent
+  "w" #'factory-triage-workspace
   "o" #'factory-triage-browse
   "m" #'factory-triage-mark
   "u" #'factory-triage-unmark
@@ -646,6 +674,7 @@ S sorts by the column at point; column names stay in the header line.
     ("b" "Brief" factory-triage-brief)
     ("d" "Review drafted brief" factory-triage-review-draft)
     ("s" "Start its agent" factory-triage-start-agent)
+    ("w" "Its workspace (majutsu)" factory-triage-workspace)
     ("o" "Open in Airtable" factory-triage-browse)]
    ["Funnel"
     ("F" "Fetch the view (no model)" factory-triage-fetch)

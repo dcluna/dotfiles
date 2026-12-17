@@ -65,6 +65,16 @@ Supporting another harness means writing another one of these."
   "Where agent sessions run, so they pick up that folder's CLAUDE.md and memory."
   :type 'directory)
 
+(defcustom factory-workspace-roots '("~/Projects/")
+  "Agent workspaces must sit under one of these to be opened.
+The path comes from the agent's file, so it isn't trusted on its own."
+  :type '(repeat directory))
+
+(defvar factory-agent-state-functions nil
+  "Called with a ticket name and the agent's * State as an alist.
+Keys are property names (\"WORKSPACE\", \"BOOKMARK\", ...); values
+are the agent's text, unchecked.")
+
 (defvar factory-header-functions nil
   "Called with a ticket name; strings they return join the thread's header line.")
 
@@ -220,6 +230,69 @@ ID is nil when the subtree has no valid :ID:."
               ((string-match (format "^#\\+%s:[ \t]*\\(.+?\\)[ \t]*$" keyword) (car brief))))
     (match-string 1 (car brief))))
 
+;;;; Agent state
+
+(defvar factory--sessions)
+(defvar factory--agent-states (make-hash-table :test #'equal)
+  "Ticket -> last * State seen in its agent.org.gpg.")
+
+(defun factory--agent-state (text)
+  "The property drawer of TEXT's \"* State\" heading, as an alist."
+  (with-temp-buffer
+    (insert text)
+    (goto-char (point-min))
+    (let (state)
+      (when (re-search-forward "^\\* State[ \t]*$" nil t)
+        (forward-line 1)
+        (when (looking-at "[ \t]*:PROPERTIES:")
+          (forward-line 1)
+          (while (looking-at "[ \t]*:\\([A-Za-z_]+\\):[ \t]*\\(.*?\\)[ \t]*$")
+            (unless (or (equal (match-string 1) "END") (string-empty-p (match-string 2)))
+              (push (cons (upcase (match-string 1)) (match-string 2)) state))
+            (forward-line 1))))
+      (nreverse state))))
+
+(defun factory--note-agent-text (dir text)
+  "Pass DIR's agent * State on; offer Tasks links when its workspace first shows."
+  (let* ((ticket (factory--ticket dir))
+         (state (factory--agent-state text))
+         (old (gethash ticket factory--agent-states)))
+    (puthash ticket state factory--agent-states)
+    (run-hook-with-args 'factory-agent-state-functions ticket state)
+    ;; Links only for sessions started here, not every ticket on refresh.
+    (when-let* (((buffer-live-p (gethash ticket factory--sessions)))
+                ((not (equal (alist-get "WORKSPACE" old nil nil #'equal)
+                             (alist-get "WORKSPACE" state nil nil #'equal))))
+                (ws (factory--workspace state)))
+      (push (list (concat "majutsu:" ws) (concat ticket " workspace")) org-stored-links)
+      (when-let* ((bm (alist-get "BOOKMARK" state nil nil #'equal)))
+        (push (list (format "majutsu-bookmark:%s::%s" ws bm) (concat ticket " " bm)) org-stored-links)))))
+
+(defun factory--workspace (state)
+  "STATE's workspace as a directory, or nil unless it's a jj workspace
+under `factory-workspace-roots'."
+  (when-let* ((raw (alist-get "WORKSPACE" state nil nil #'equal))
+              (dir (file-name-as-directory (expand-file-name raw))))
+    (and (file-directory-p (expand-file-name ".jj" dir))
+         (seq-some (lambda (root) (file-in-directory-p dir (expand-file-name root)))
+                   factory-workspace-roots)
+         dir)))
+
+(defun factory-open-workspace (dir)
+  "Open the jj workspace DIR's agent works in, in majutsu."
+  (interactive (list (factory--read-ticket)))
+  (let* ((agent (factory--decrypt-file (expand-file-name "agent.org.gpg" dir)))
+         (state (progn (when agent (factory--note-agent-text dir (car agent)))
+                       (gethash (factory--ticket dir) factory--agent-states)))
+         (raw (alist-get "WORKSPACE" state nil nil #'equal)))
+    (cond ((null raw) (user-error "factory: %s has no workspace yet" (factory--ticket dir)))
+          ((factory--workspace state)
+           (if (fboundp 'majutsu-log)
+               (majutsu-log (factory--workspace state))
+             (dired (factory--workspace state))))
+          (t (user-error "factory: not opening %s: not a jj workspace under %s"
+                         raw (string-join factory-workspace-roots ", "))))))
+
 ;;;; Thread view
 
 (defvar-local factory--dir nil)
@@ -310,6 +383,7 @@ isn't signed by you; it's shown read-only and dropped on save."
 (defun factory--load (&optional keep)
   "Read both files and render.  KEEP replaces your file's sections."
   (let* ((agent (factory--decrypt-file (expand-file-name "agent.org.gpg" factory--dir)))
+         (_ (when agent (factory--note-agent-text factory--dir (car agent))))
          (mine (factory--decrypt-file (expand-file-name "daniel.org.gpg" factory--dir)))
          (trusted (cdr mine))
          (parsed (if trusted (factory--parse-mine (car mine)) (list 0)))
@@ -386,11 +460,21 @@ isn't signed by you; it's shown read-only and dropped on save."
           (mapconcat (lambda (s) (concat " · " s))
                      (delq nil (mapcar (lambda (f) (funcall f (factory--ticket factory--dir)))
                                        factory-header-functions)))
+          (let ((state (gethash (factory--ticket factory--dir) factory--agent-states)))
+            (when-let* ((ws (alist-get "WORKSPACE" state nil nil #'equal)))
+              (format " · %s%s (C-c C-j)" ws
+                      (if-let* ((bm (alist-get "BOOKMARK" state nil nil #'equal))) (concat " @" bm) ""))))
           (when factory--agent-changed
             (propertize " · agent updated: save, then revert to merge" 'face 'warning))))
 
 (defvar-keymap factory-thread-mode-map
-  "<remap> <save-buffer>" #'factory-thread-save)
+  "<remap> <save-buffer>" #'factory-thread-save
+  "C-c C-j" #'factory-thread-workspace)
+
+(defun factory-thread-workspace ()
+  "Open this ticket's workspace in majutsu."
+  (interactive)
+  (factory-open-workspace factory--dir))
 
 (define-derived-mode factory-thread-mode org-mode "Factory"
   "Agent items read-only, your reply sections editable.
@@ -606,6 +690,7 @@ PROMPT goes in as claude's command-line argument, not as keystrokes."
 (defun factory--inbox-row (dir)
   (let* ((agent-file (expand-file-name "agent.org.gpg" dir))
          (agent (car (factory--decrypt-file agent-file)))
+         (_ (when agent (factory--note-agent-text dir agent)))
          (mine (factory--decrypt-file (expand-file-name "daniel.org.gpg" dir)))
          (answered (and (cdr mine)
                         (mapcar #'car (seq-remove (lambda (s) (string-empty-p (cdr s)))
@@ -644,10 +729,16 @@ PROMPT goes in as claude's command-line argument, not as keystrokes."
   (interactive)
   (factory-start-agent (tabulated-list-get-id)))
 
+(defun factory-inbox-workspace ()
+  "Open the workspace of the ticket on this line in majutsu."
+  (interactive)
+  (factory-open-workspace (tabulated-list-get-id)))
+
 (defvar-keymap factory-inbox-mode-map
   "RET" #'factory-inbox-open
   "d" #'factory-inbox-review-draft
   "s" #'factory-inbox-start-agent
+  "w" #'factory-inbox-workspace
   "t" #'factory-triage
   "?" #'factory-inbox-dispatch)
 
@@ -687,7 +778,8 @@ so evilifying moves none of them; gr refreshes."
   [["Ticket"
     ("RET" "Open its thread" factory-inbox-open)
     ("d" "Review drafted brief" factory-inbox-review-draft)
-    ("s" "Start its agent" factory-inbox-start-agent)]
+    ("s" "Start its agent" factory-inbox-start-agent)
+    ("w" "Its workspace (majutsu)" factory-inbox-workspace)]
    ["View"
     ("g" "Refresh (gr in the table)" revert-buffer)
     ("t" "Triage table" factory-triage)]])
