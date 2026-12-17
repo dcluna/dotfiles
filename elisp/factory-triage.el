@@ -329,7 +329,7 @@ Empty input shows everything."
 
 (defun factory-triage--header ()
   (let ((in-view (seq-count (lambda (c) (plist-get (cdr c) :in-view)) factory-triage--db)))
-    (format " %s · %d shown of %d in view · P %s hidden · F fetch+grade · t pick tickets · ? keys"
+    (format " %s · %d shown of %d in view · P %s hidden · F fetch+grade · t pick tickets · ? menu"
             (if factory-triage--only (string-join factory-triage--only " ") "untriaged view")
             (length tabulated-list-entries) in-view
             (if factory-triage--show-hidden "hides" "shows"))))
@@ -454,11 +454,11 @@ Only this view uses it; nothing goes to Airtable."
   "F" #'factory-triage-fetch
   "t" #'factory-triage-tickets
   "i" #'factory-inbox
-  "?" #'factory-help)
+  "?" #'factory-triage-dispatch)
 
 (define-derived-mode factory-triage-mode tabulated-list-mode "Factory-Triage"
   "Graded tickets.  RET opens a ticket's thread (or its reasons), m marks,
-D sends the marked ones to an intake agent, ? lists every key.
+D sends the marked ones to an intake agent, ? shows a menu of every action.
 
 \\{factory-triage-mode-map}"
   (setq tabulated-list-format [("Ticket" 7 t) ("Title" 44 t) ("Pri" 3 t) ("Drive" 5 t)
@@ -493,6 +493,28 @@ D sends the marked ones to an intake agent, ? lists every key.
 (add-hook 'factory-header-functions #'factory-triage--summary)
 
 (factory--evilify 'factory-triage-mode-map 'factory-triage-mode)
+
+;; Same keys as the table, so the menu teaches them.
+(transient-define-prefix factory-triage-dispatch ()
+  "Everything the triage table can do."
+  [["Ticket"
+    ("RET" "Open thread (or reasons)" factory-triage-open)
+    ("r" "Grades and ticket text" factory-triage-reasons)
+    ("b" "Brief" factory-triage-brief)
+    ("d" "Review drafted brief" factory-triage-review-draft)
+    ("s" "Start its agent" factory-triage-start-agent)
+    ("o" "Open in Airtable" factory-triage-browse)]
+   ["Funnel"
+    ("F" "Fetch view and grade (Haiku)" factory-triage-fetch)
+    ("t" "Pick tickets to fetch and grade" factory-triage-tickets)
+    ("m" "Mark for research" factory-triage-mark)
+    ("u" "Unmark" factory-triage-unmark)
+    ("D" "Research marked (agent)" factory-triage-deep-marked)
+    ("p" "Park / unpark" factory-triage-park)]
+   ["View"
+    ("P" "Show / hide parked" factory-triage-toggle-hidden)
+    ("g" "Refresh (gr in the table)" revert-buffer)
+    ("i" "Inbox" factory-inbox)]])
 
 (provide 'factory-triage)
 ;;; factory-triage.el ends here

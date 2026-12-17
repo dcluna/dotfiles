@@ -98,19 +98,27 @@
 
 ;;;; Keys
 
-(defun factory-triage-test--help-text ()
-  (factory-help)
-  (prog1 (with-current-buffer "*factory keys*" (buffer-string))
-    (kill-buffer "*factory keys*")))
+;; A menu entry whose key differs from the table's would teach the wrong key.
+(defun factory-triage-test--menu-matches-map (prefix map)
+  (let ((seen 0)
+        (map (copy-keymap map)))
+    (set-keymap-parent map nil)
+    (map-keymap
+     (lambda (event cmd)
+       (let ((key (key-description (vector event))))
+         (when (and (symbolp cmd) (not (string= key "?")))
+           (let* ((suffix (transient-get-suffix prefix key))
+                  (plist (if (vectorp suffix) (aref suffix 2) (cdr suffix))))
+             (should (eq (plist-get plist :command) cmd))
+             (setq seen (1+ seen))))))
+     map)
+    (should (> seen 3))))
 
-(ert-deftest factory-triage-test-help-lists-keys ()
-  (factory-triage-test--with-db
-    (with-temp-buffer
-      (factory-triage-mode)
-      (let ((help (factory-triage-test--help-text)))
-        (should (string-match-p "^RET +factory-triage-open +Open this ticket's factory thread" help))
-        (should (string-match-p "^t +factory-triage-tickets" help))
-        (should (string-match-p "^\\? +factory-help" help))))))
+(ert-deftest factory-triage-test-menus-match-tables ()
+  (factory-triage-test--menu-matches-map 'factory-triage-dispatch factory-triage-mode-map)
+  (factory-triage-test--menu-matches-map 'factory-inbox-dispatch factory-inbox-mode-map)
+  (should (eq (lookup-key factory-triage-mode-map "?") 'factory-triage-dispatch))
+  (should (eq (lookup-key factory-inbox-mode-map "?") 'factory-inbox-dispatch)))
 
 ;; Needs Spacemacs' evil packages; run with
 ;;   FACTORY_EVIL_PATH="dir1:dir2:..." emacs --batch ...
@@ -130,10 +138,7 @@
       (should (eq (key-binding "j") 'evil-next-visual-line))
       (should (eq (key-binding "t") 'factory-triage-tickets))
       (should (eq (key-binding "D") 'factory-triage-deep-marked))
-      (should (eq (key-binding "?") 'factory-help))
-      (should (eq (key-binding "gr") 'revert-buffer))
-      (let ((help (factory-triage-test--help-text)))
-        (should (string-match-p "^g r +revert-buffer +Refresh the table" help))
-        (should (string-match-p "^j +evil-next-visual-line" help))))))
+      (should (eq (key-binding "?") 'factory-triage-dispatch))
+      (should (eq (key-binding "gr") 'revert-buffer)))))
 
 ;;; factory-triage-tests.el ends here
