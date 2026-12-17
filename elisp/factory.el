@@ -24,6 +24,7 @@
 (require 'epg)
 (require 'filenotify)
 (require 'org)
+(require 'org-id)
 (require 'seq)
 (require 'subr-x)
 (require 'tabulated-list)
@@ -56,10 +57,26 @@ through it, so swapping harnesses means swapping this function."
   :type 'function)
 
 (defcustom factory-start-function #'factory-start-claude-code
-  "Called with a ticket directory, a session name and the first prompt.
-Starts an agent session that is sent the prompt and returns its buffer.
-Supporting another harness means writing another one of these."
+  "Called with a ticket directory, a session name, the first prompt and a
+session ID (a UUID, or nil when nobody needs to resume it).  Starts an
+agent session under that ID, sends it the prompt and returns its buffer.
+Supporting another harness means writing another one of these, plus
+`factory-resume-function'."
   :type 'function)
+
+(defcustom factory-resume-function #'factory-resume-claude-code
+  "Called with a ticket directory, a session name and a session ID.
+Reopens that session, history included, and returns its buffer."
+  :type 'function)
+
+(defcustom factory-session-link-format "claude-session:%s::%s::%s"
+  "Org link to a session, from the session directory, ID and name.
+The default is claude-code-org.el's resumable link."
+  :type 'string)
+
+(defcustom factory-sessions-file (locate-user-emacs-file "factory-sessions.eld")
+  "Each ticket's agent session (ID, name, buffer), so it can be resumed."
+  :type 'file)
 
 (defcustom factory-session-directory "~/Projects/"
   "Where agent sessions run, so they pick up that folder's CLAUDE.md and memory."
@@ -609,13 +626,39 @@ Constraints as your instructions."
 (defvar factory--sessions (make-hash-table :test #'equal)
   "Ticket -> session buffer, for sessions started by `factory-start-agent'.")
 
+(defvar factory-session-functions nil
+  "Called with a ticket and its session plist (:id :name :buffer :started)
+whenever `factory-start-agent' starts or adopts one.")
+
+(defun factory--saved-sessions ()
+  (and (file-exists-p factory-sessions-file)
+       (with-temp-buffer (insert-file-contents factory-sessions-file) (read (current-buffer)))))
+
+(defun factory--saved-session (ticket) (cdr (assoc ticket (factory--saved-sessions))))
+
+(defun factory--save-session (ticket session)
+  (let ((all (cons (cons ticket session) (assoc-delete-all ticket (factory--saved-sessions)))))
+    (with-temp-file factory-sessions-file
+      (let ((print-length nil)) (prin1 all (current-buffer)))))
+  (run-hook-with-args 'factory-session-functions ticket session))
+
 (defun factory--session-buffer (dir)
-  "DIR's live session: one we started, else the brief's #+SESSION_BUFFER:."
+  "DIR's live session: one we started or resumed, its saved buffer name,
+else the brief's #+SESSION_BUFFER:."
   (let ((buf (gethash (factory--ticket dir) factory--sessions)))
     (if (buffer-live-p buf)
         buf
-      (when-let* ((name (factory--brief-keyword dir "SESSION_BUFFER")))
-        (get-buffer name)))))
+      (when-let* ((name (or (plist-get (factory--saved-session (factory--ticket dir)) :buffer)
+                            (factory--brief-keyword dir "SESSION_BUFFER")))
+                  (live (get-buffer name)))
+        (puthash (factory--ticket dir) live factory--sessions)
+        live))))
+
+(defun factory--session-link (session)
+  (list (format factory-session-link-format
+                (file-name-as-directory (expand-file-name factory-session-directory))
+                (plist-get session :id) (plist-get session :name))
+        (format "%s agent session" (upcase (plist-get session :name)))))
 
 (defun factory--first-prompt (dir)
   (format "Work ticket %s per %sPROTOCOL.org. Its folder is %s."
@@ -625,27 +668,49 @@ Constraints as your instructions."
 
 ;;;###autoload
 (defun factory-start-agent (dir)
-  "Start an agent on DIR's ticket, or show the one already running.
-Needs a brief signed by you.  The session name and first prompt are
-built here from the ticket name; nothing from the ticket's files goes
-into them.  Leaves links to the session and the ticket folder in
-`org-stored-links' for your Tasks heading."
+  "Show DIR's agent session, resuming or starting it as needed.
+A live buffer is shown as is.  A session started here before (its ID is
+in `factory-sessions-file') is resumed with its whole history, so one
+ticket keeps one conversation.  Otherwise a new session starts under a
+fresh ID.  Needs a brief signed by you.  The session name and first
+prompt are built here from the ticket name; nothing from the ticket's
+files goes into them.  Links to the session and the ticket folder land
+in `org-stored-links' for your Tasks heading."
   (interactive (list (factory--read-ticket)))
   (let ((ticket (factory--ticket dir)))
     (unless (string-match-p "\\`[A-Za-z0-9_-]+\\'" ticket)
       (user-error "factory: ticket names are letters, digits, - and _ only: %s" ticket))
     (unless (cdr (factory--decrypt-file (expand-file-name "brief.org.gpg" dir)))
       (user-error "factory: %s has no brief signed by you" ticket))
-    (let ((buf (factory--session-buffer dir)))
-      (unless buf
-        (setq buf (funcall factory-start-function dir (downcase ticket) (factory--first-prompt dir)))
+    (let* ((saved (factory--saved-session ticket))
+           (buf (factory--session-buffer dir)))
+      (cond
+       (buf
+        ;; Running but never recorded (started before IDs were kept):
+        ;; adopt the ID claude-code-org read for its link, if any.
+        (when-let* (((not (plist-get saved :id)))
+                    (id (and (boundp 'claude-code-org--session-id)
+                             (buffer-local-value 'claude-code-org--session-id buf))))
+          (factory--save-session ticket (list :id id :name (downcase ticket) :buffer (buffer-name buf)
+                                              :started (format-time-string "%FT%T%z")))
+          (message "factory: recorded %s's session %s" ticket id)))
+       ((plist-get saved :id)
+        (setq buf (funcall factory-resume-function dir (plist-get saved :name) (plist-get saved :id)))
+        (message "factory: resumed %s's session" ticket))
+       (t
+        (let ((session (list :id (org-id-uuid) :name (downcase ticket)
+                             :started (format-time-string "%FT%T%z"))))
+          (setq buf (funcall factory-start-function dir (plist-get session :name)
+                             (factory--first-prompt dir) (plist-get session :id)))
+          (factory--save-session ticket (plist-put session :buffer (buffer-name buf)))
+          (push (factory--session-link session) org-stored-links)
+          (push (list (concat "file:" (abbreviate-file-name dir)) (concat ticket " factory"))
+                org-stored-links)
+          (message "factory: started %s; C-c C-l in your Tasks heading inserts its links"
+                   (buffer-name buf)))))
+      (when buf
         (puthash ticket buf factory--sessions)
-        (with-current-buffer buf (with-demoted-errors "factory: %S" (org-store-link nil t)))
-        (push (list (concat "file:" (abbreviate-file-name dir)) (concat ticket " factory"))
-              org-stored-links)
-        (message "factory: started %s; C-c C-l in your Tasks heading inserts its links"
-                 (buffer-name buf)))
-      (pop-to-buffer buf))))
+        (pop-to-buffer buf)))))
 
 (defvar claude-code-terminal-backend)
 (defvar claude-code-program-switches)
@@ -653,11 +718,12 @@ into them.  Leaves links to the session and the ticket folder in
 (declare-function claude-code--start "claude-code")
 (declare-function claude-code--buffer-name "claude-code")
 
-(defun factory-start-claude-code (_dir name prompt)
+(defun factory-start-claude-code (_dir name prompt &optional session-id)
   "Start a claude-code.el session called NAME in `factory-session-directory'.
-PROMPT goes in as claude's command-line argument, not as keystrokes."
+PROMPT goes in as claude's command-line argument, not as keystrokes;
+SESSION-ID, when given, becomes the conversation's ID (--session-id)."
   (require 'claude-code)
-  (let ((default-directory (expand-file-name factory-session-directory)))
+  (let ((default-directory (file-name-as-directory (expand-file-name factory-session-directory))))
     ;; ponytail: overrides claude-code.el internals to skip its prompts;
     ;; revisit if claude-code.el grows a start-with-name-and-dir API.
     (cl-letf (((symbol-function 'claude-code--directory) (lambda () default-directory))
@@ -665,8 +731,27 @@ PROMPT goes in as claude's command-line argument, not as keystrokes."
       (let ((buffer-name (claude-code--buffer-name name)))
         (when (get-buffer buffer-name)
           (user-error "factory: %s already exists" buffer-name))
-        (claude-code--start nil (list prompt))
-        (get-buffer buffer-name)))))
+        (claude-code--start nil (append (and session-id (list "--session-id" session-id)) (list prompt)))
+        (let ((buf (get-buffer buffer-name)))
+          ;; Lets claude-session: links find this buffer while it runs.
+          (when (and buf session-id)
+            (with-current-buffer buf (setq-local claude-code-org--session-id session-id)))
+          buf)))))
+
+(declare-function claude-code-org-follow "claude-code-org")
+(declare-function claude-code-org--buffer-name "claude-code-org")
+(defvar claude-code-org--session-id)
+
+(defun factory-resume-claude-code (_dir name session-id)
+  "Reopen SESSION-ID under NAME through claude-code-org's resumable links."
+  (require 'claude-code-org)
+  (let ((dir (file-name-as-directory (expand-file-name factory-session-directory))))
+    (claude-code-org-follow (format "%s::%s::%s" dir session-id name) nil)
+    (when-let* ((buf (or (seq-find (lambda (b) (equal session-id (buffer-local-value 'claude-code-org--session-id b)))
+                                   (buffer-list))
+                         (get-buffer (claude-code-org--buffer-name dir name)))))
+      (with-current-buffer buf (setq-local claude-code-org--session-id session-id))
+      buf)))
 
 ;;;; Notify
 

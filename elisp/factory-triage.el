@@ -91,6 +91,8 @@ Tickets, one JSON object per line:
     "CREATE INDEX IF NOT EXISTS grades_by_id ON grades (id)"
     "CREATE TABLE IF NOT EXISTS decisions (
   id TEXT PRIMARY KEY, parked INTEGER NOT NULL DEFAULT 0, deep_at TEXT)"
+    "CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY, session_id TEXT, name TEXT, buffer TEXT, started_at TEXT)"
     "CREATE TABLE IF NOT EXISTS workspaces (
   id TEXT PRIMARY KEY, workspace TEXT, bookmark TEXT, stack TEXT, updated_at TEXT)"
     ;; Columns added after the first release, for databases made before them.
@@ -103,12 +105,13 @@ SELECT t.id, t.rec, t.title, t.type, t.owner, t.description, t.hash, t.in_view, 
        t.filed_at, t.updated_at,
        g.priority, g.drive, g.risk, g.reward, g.action, g.reason, g.model, g.graded_at,
        coalesce(d.parked, 0) AS parked, d.deep_at,
-       w.workspace, w.bookmark, w.stack,
+       w.workspace, w.bookmark, w.stack, s.session_id,
        g.hash IS NOT t.hash AS stale
 FROM tickets t
 LEFT JOIN grades g ON g.rowid = (SELECT max(rowid) FROM grades WHERE id = t.id)
 LEFT JOIN decisions d ON d.id = t.id
-LEFT JOIN workspaces w ON w.id = t.id")
+LEFT JOIN workspaces w ON w.id = t.id
+LEFT JOIN sessions s ON s.id = t.id")
   "Grades keep every run; the `triage' view picks the latest per ticket.")
 
 (defvar factory-triage--conn nil "(FILE . CONNECTION) for `factory-triage-db'.")
@@ -172,6 +175,16 @@ WHERE workspace IS NOT excluded.workspace OR bookmark IS NOT excluded.bookmark
              (format-time-string "%FT%T%z"))))))
 
 (add-hook 'factory-agent-state-functions #'factory-triage--record-state)
+
+(defun factory-triage--record-session (ticket session)
+  "Keep TICKET's agent session ID, so it shows next to the ticket."
+  (sqlite-execute
+   (factory-triage--db)
+   "INSERT OR REPLACE INTO sessions (id, session_id, name, buffer, started_at) VALUES (?, ?, ?, ?, ?)"
+   (list ticket (plist-get session :id) (plist-get session :name)
+         (plist-get session :buffer) (plist-get session :started))))
+
+(add-hook 'factory-session-functions #'factory-triage--record-session)
 
 (defun factory-triage--decide (id column value)
   "Set ID's decision COLUMN (\"parked\" or \"deep_at\") to VALUE."

@@ -231,6 +231,12 @@
         (should (eq (key-binding "t") 'factory-triage-tickets))
         (should (eq (key-binding "S") 'vtable-sort-by-current-column))))))
 
+(ert-deftest factory-triage-test-sessions-recorded ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T1" "A" "")) t)
+    (run-hook-with-args 'factory-session-functions "T1" '(:id "abc" :name "t1" :buffer "*claude:t1*"))
+    (should (equal (factory-triage--get "T1" :session_id) "abc"))))
+
 ;;;; Keys
 
 ;; A menu entry whose key differs from the table's would teach the wrong key.
