@@ -3,7 +3,8 @@
 ;;; Commentary:
 ;; A funnel, cheapest step first:
 ;;   0. Emacs fetches the Airtable view (no model; token from auth-source).
-;;   1. A small model with no tools grades new or changed tickets, 20 per call.
+;;   1. A small model with no tools grades the tickets you pick (a), or all
+;;      ungraded ones (A), 20 per call.
 ;;   2. You mark the few worth it; an intake agent researches them and writes
 ;;      brief-draft.org.gpg (the factory-intake skill).
 ;;   3. You review and sign the brief, then start its agent (factory.el).
@@ -228,36 +229,31 @@ Tickets, one JSON object per line:
       (process-send-string proc (factory-triage--prompt batch))
       (process-send-eof proc))))
 
-(defun factory-triage--grade-stale (ids)
-  (let ((todo (seq-filter (lambda (id) (and (factory-triage--stale-p id)
-                                            (not (factory-triage--get id :parked))))
-                          ids)))
-    (message "factory: %d ticket(s) to grade" (length todo))
-    (factory-triage--grade todo)))
+(defun factory-triage--fetched (ids)
+  (factory-triage--save)
+  (factory-triage--redisplay)
+  (message "factory: fetched %d ticket(s), %d ungraded; a grades this or the marked ones"
+           (length ids) (seq-count #'factory-triage--stale-p ids)))
 
 ;;;###autoload
 (defun factory-triage-fetch ()
-  "Fetch the untriaged view and grade new or changed tickets."
+  "Fetch the untriaged view into the table.  No model runs."
   (interactive)
   (factory-triage--load)
-  (let ((ids (factory-triage--merge (factory-triage--fetch) t)))
-    (factory-triage--save)
-    (factory-triage--grade-stale ids)))
+  (factory-triage--fetched (factory-triage--merge (factory-triage--fetch) t)))
 
 ;;;###autoload
 (defun factory-triage-tickets (ids)
-  "Fetch and grade just IDS, and show only them.
+  "Fetch just IDS and show only them.  No model runs.
 Empty input shows everything."
   (interactive (list (split-string (upcase (read-string "Tickets (T11163 T11171), empty for all: "))
                                    "[ ,]+" t)))
   (dolist (id ids)
     (unless (string-match-p factory-triage--ticket-re id) (user-error "factory: not a ticket ID: %s" id)))
   (factory-triage--load)
-  (when ids
-    (factory-triage--merge (factory-triage--fetch ids))
-    (factory-triage--save)
-    (factory-triage--grade-stale ids))
   (factory-triage)
+  (when ids
+    (factory-triage--fetched (factory-triage--merge (factory-triage--fetch ids))))
   (with-current-buffer "*factory triage*"
     (setq factory-triage--only ids))
   (factory-triage--redisplay))
@@ -329,7 +325,7 @@ Empty input shows everything."
 
 (defun factory-triage--header ()
   (let ((in-view (seq-count (lambda (c) (plist-get (cdr c) :in-view)) factory-triage--db)))
-    (format " %s · %d shown of %d in view · P %s hidden · F fetch+grade · t pick tickets · ? menu"
+    (format " %s · %d shown of %d in view · P %s hidden · F fetch · a grade · ? menu"
             (if factory-triage--only (string-join factory-triage--only " ") "untriaged view")
             (length tabulated-list-entries) in-view
             (if factory-triage--show-hidden "hides" "shows"))))
@@ -429,6 +425,23 @@ Only this view uses it; nothing goes to Airtable."
     (when (yes-or-no-p (format "Research and draft briefs for %s? " (string-join ids ", ")))
       (factory-triage-deep ids))))
 
+(defun factory-triage-grade ()
+  "Grade the marked tickets, or this one, from their title and text.
+Regrades already graded ones; the reasons show on r."
+  (interactive)
+  (let ((ids (or (factory-triage--marked) (list (factory-triage--id)))))
+    (message "factory: grading %s" (string-join ids ", "))
+    (factory-triage--grade ids)))
+
+(defun factory-triage-grade-all ()
+  "Grade every shown ticket that has no grades for its current text."
+  (interactive)
+  (let ((ids (seq-filter #'factory-triage--stale-p (mapcar #'car tabulated-list-entries))))
+    (cond ((null ids) (message "factory: nothing ungraded here"))
+          ((yes-or-no-p (format "Grade %d ticket(s) in %d model call(s)? " (length ids)
+                                (ceiling (length ids) (float factory-triage--batch))))
+           (factory-triage--grade ids)))))
+
 (defun factory-triage-review-draft ()
   "Review this ticket's drafted brief."
   (interactive)
@@ -453,6 +466,8 @@ Only this view uses it; nothing goes to Airtable."
   "P" #'factory-triage-toggle-hidden
   "F" #'factory-triage-fetch
   "t" #'factory-triage-tickets
+  "a" #'factory-triage-grade
+  "A" #'factory-triage-grade-all
   "i" #'factory-inbox
   "?" #'factory-triage-dispatch)
 
@@ -499,14 +514,16 @@ D sends the marked ones to an intake agent, ? shows a menu of every action.
   "Everything the triage table can do."
   [["Ticket"
     ("RET" "Open thread (or reasons)" factory-triage-open)
-    ("r" "Grades and ticket text" factory-triage-reasons)
+    ("r" "Ticket text and grades" factory-triage-reasons)
     ("b" "Brief" factory-triage-brief)
     ("d" "Review drafted brief" factory-triage-review-draft)
     ("s" "Start its agent" factory-triage-start-agent)
     ("o" "Open in Airtable" factory-triage-browse)]
    ["Funnel"
-    ("F" "Fetch view and grade (Haiku)" factory-triage-fetch)
-    ("t" "Pick tickets to fetch and grade" factory-triage-tickets)
+    ("F" "Fetch the view (no model)" factory-triage-fetch)
+    ("t" "Fetch only some tickets (no model)" factory-triage-tickets)
+    ("a" "Grade this / marked (Haiku)" factory-triage-grade)
+    ("A" "Grade all ungraded shown (Haiku)" factory-triage-grade-all)
     ("m" "Mark for research" factory-triage-mark)
     ("u" "Unmark" factory-triage-unmark)
     ("D" "Research marked (agent)" factory-triage-deep-marked)

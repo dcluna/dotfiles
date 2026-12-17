@@ -96,6 +96,24 @@
       (should (equal (cadr started) (factory-triage--deep-prompt '("T1" "T2"))))
       (should (factory-triage--get "T1" :deep)))))
 
+(ert-deftest factory-triage-test-grade-takes-marked-or-current ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (mapcar (lambda (id) (factory-triage-test--record id id "")) '("T1" "T2" "T3")) t)
+    (let (graded)
+      (cl-letf (((symbol-function 'factory-triage--grade) (lambda (ids &rest _) (push ids graded))))
+        (with-temp-buffer
+          (factory-triage-mode)
+          (factory-triage--refresh)
+          (tabulated-list-print)
+          (goto-char (point-min))
+          (search-forward "T2")
+          (factory-triage-grade)
+          (dolist (id '("T1" "T3"))
+            (goto-char (point-min)) (search-forward id) (factory-triage-mark))
+          (factory-triage-grade)))
+      (should (equal (mapcar (lambda (ids) (sort ids #'string<)) (nreverse graded))
+                     '(("T2") ("T1" "T3")))))))
+
 ;;;; Keys
 
 ;; A menu entry whose key differs from the table's would teach the wrong key.
