@@ -75,6 +75,10 @@ Reopens that session, history included, and returns its buffer."
 The default is claude-code-org.el's resumable link."
   :type 'string)
 
+(defcustom factory-pr-owners '("homeroom")
+  "GitHub owners whose pull request URLs an agent may record in :PR:."
+  :type '(repeat string))
+
 (defcustom factory-db (locate-user-emacs-file "factory.sqlite")
   "SQLite file with the factory's long-lived state: each ticket's agent
 session and workspace, and factory-triage's tickets and grades."
@@ -256,6 +260,9 @@ ID is nil when the subtree has no valid :ID:."
   session_id TEXT NOT NULL, ticket TEXT NOT NULL, PRIMARY KEY (session_id, ticket))"
     "CREATE TABLE IF NOT EXISTS workspaces (
   id TEXT PRIMARY KEY, workspace TEXT, bookmark TEXT, stack TEXT, pr TEXT, updated_at TEXT)"
+    "CREATE TABLE IF NOT EXISTS prs (
+  ticket TEXT NOT NULL, url TEXT NOT NULL, repo TEXT, number INTEGER,
+  first_seen TEXT, last_seen TEXT, PRIMARY KEY (ticket, url))"
     ;; Columns added later, for databases made before them.
     "ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'ticket'"
     "ALTER TABLE workspaces ADD COLUMN pr TEXT")
@@ -299,7 +306,33 @@ ON CONFLICT (id) DO UPDATE SET
 WHERE workspace IS NOT excluded.workspace OR bookmark IS NOT excluded.bookmark
    OR stack IS NOT excluded.stack OR pr IS NOT excluded.pr"
        (list ticket (funcall get "WORKSPACE") (funcall get "BOOKMARK") (funcall get "STACK")
-             (funcall get "PR") (format-time-string "%FT%T%z"))))))
+             (funcall get "PR") (format-time-string "%FT%T%z")))
+      ;; PRs are kept even if they later drop out of * State.
+      (dolist (pr (factory--pr-urls (funcall get "PR")))
+        (sqlite-execute
+         (factory--db)
+         "INSERT INTO prs (ticket, url, repo, number, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (ticket, url) DO UPDATE SET last_seen = excluded.last_seen"
+         (list ticket (nth 0 pr) (nth 1 pr) (nth 2 pr)
+               (format-time-string "%FT%T%z") (format-time-string "%FT%T%z")))))))
+
+(defun factory--pr-urls (text)
+  "Pull request URLs in TEXT (an agent's :PR:), as (URL REPO NUMBER).
+Only github.com PRs owned by `factory-pr-owners'; anything else is dropped."
+  (delq nil
+        (mapcar (lambda (word)
+                  (when (and (string-match "\\`https://github\\.com/\\([A-Za-z0-9_.-]+\\)/\\([A-Za-z0-9_.-]+\\)/pull/\\([0-9]+\\)/?\\'" word)
+                             (member (match-string 1 word) factory-pr-owners))
+                    (list (format "https://github.com/%s/%s/pull/%s"
+                                  (match-string 1 word) (match-string 2 word) (match-string 3 word))
+                          (format "%s/%s" (match-string 1 word) (match-string 2 word))
+                          (string-to-number (match-string 3 word)))))
+                (split-string (or text "") "[ ,\t]+" t))))
+
+(defun factory--ticket-prs (ticket)
+  "TICKET's recorded PRs, oldest first, as (URL REPO NUMBER)."
+  (sqlite-select (factory--db) "SELECT url, repo, number FROM prs WHERE ticket = ? ORDER BY first_seen, number"
+                 (list ticket)))
 
 ;;;; Agent state
 
@@ -348,6 +381,18 @@ under `factory-workspace-roots'."
          (seq-some (lambda (root) (file-in-directory-p dir (expand-file-name root)))
                    factory-workspace-roots)
          dir)))
+
+(defun factory-open-pr (dir)
+  "Open DIR's pull request in the browser, asking which when there are several."
+  (interactive (list (factory--read-ticket)))
+  (when-let* ((agent (factory--decrypt-file (expand-file-name "agent.org.gpg" dir))))
+    (factory--note-agent-text dir (car agent)))
+  (let ((prs (factory--ticket-prs (factory--ticket dir))))
+    (pcase prs
+      ('() (user-error "factory: %s has no PR recorded yet" (factory--ticket dir)))
+      (`(,pr) (browse-url (car pr)))
+      (_ (let ((choices (mapcar (lambda (pr) (cons (format "%s#%s" (nth 1 pr) (nth 2 pr)) (car pr))) prs)))
+           (browse-url (cdr (assoc (completing-read "PR: " choices nil t) choices))))))))
 
 (defun factory-open-workspace (dir)
   "Open the jj workspace DIR's agent works in, in majutsu."
@@ -923,6 +968,11 @@ be reopened from any of their menus."
   (interactive)
   (factory-review-draft (factory--menu-get :dir)))
 
+(defun factory-menu-pr ()
+  "Open the ticket's pull request."
+  (interactive)
+  (factory-open-pr (factory--menu-get :dir)))
+
 (defun factory-menu-workspace ()
   "Open the ticket's workspace in majutsu."
   (interactive)
@@ -958,7 +1008,8 @@ be reopened from any of their menus."
      :if (lambda () (eq (factory--menu-get :brief) 'draft)))
     ("b" "open brief" factory-menu-brief
      :if (lambda () (memq (factory--menu-get :brief) '(signed unsigned))))
-    ("w" "workspace (majutsu)" factory-menu-workspace :if (lambda () (factory--menu-get :workspace)))]
+    ("w" "workspace (majutsu)" factory-menu-workspace :if (lambda () (factory--menu-get :workspace)))
+    ("p" "pull request" factory-menu-pr :if (lambda () (factory--ticket-prs (factory--menu-get :ticket))))]
    ["Research"
     ("r" factory-menu-research :description factory--research-desc)
     ("R" "new research session" factory-menu-new-research)]]

@@ -290,6 +290,20 @@
         (vtable-revert factory-triage--table)
         (should (string-search "Drive ▲" header-line-format))))))
 
+(ert-deftest factory-triage-test-prs-show-in-the-table ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T1" "A" "")) t)
+    (factory--record-state "T1" '(("PR" . "https://github.com/homeroom/api/pull/5201 https://github.com/homeroom/frontend/pull/88")))
+    (should (equal (factory-triage--get "T1" :prs) "#5201 #88"))
+    (with-temp-buffer
+      (factory-triage-mode)
+      (factory-triage--render)
+      (factory-triage--goto-ticket "T1")
+      (let ((row (buffer-substring (line-beginning-position) (line-end-position))))
+        (should (string-match-p "\\bPR\\b" row))
+        (should (string-match-p "#5201 #88" row)))
+      (should (eq (key-binding "O") 'factory-triage-open-pr)))))
+
 ;;;; Keys
 
 ;; A menu entry whose key differs from the table's would teach the wrong key.

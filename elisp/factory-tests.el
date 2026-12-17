@@ -147,6 +147,31 @@ Which one?
       (factory--record-state "T7; DROP" '(("WORKSPACE" . "x")))
       (should (= 1 (caar (sqlite-select (factory--db) "SELECT count(*) FROM workspaces")))))))
 
+(ert-deftest factory-test-pr-urls-are-checked ()
+  (let ((factory-pr-owners '("homeroom")))
+    (should (equal (factory--pr-urls "https://github.com/homeroom/api/pull/5201, https://github.com/homeroom/frontend/pull/88/")
+                   '(("https://github.com/homeroom/api/pull/5201" "homeroom/api" 5201)
+                     ("https://github.com/homeroom/frontend/pull/88" "homeroom/frontend" 88))))
+    ;; Other owners, other hosts, look-alikes and junk are dropped.
+    (should-not (factory--pr-urls (concat "https://github.com/evil/api/pull/1 "
+                                          "https://github.com.evil.io/homeroom/api/pull/1 "
+                                          "http://github.com/homeroom/api/pull/1 "
+                                          "https://github.com/homeroom/api/pull/1;rm "
+                                          "#5201")))))
+
+(ert-deftest factory-test-prs-recorded-and-kept ()
+  (factory-test--with-db
+    (factory--record-state "T7" '(("PR" . "https://github.com/homeroom/api/pull/5201")))
+    (factory--record-state "T7" '(("PR" . "https://github.com/homeroom/api/pull/5202")))
+    ;; Both kept: the first one dropping out of * State doesn't erase it.
+    (should (equal (mapcar #'caddr (factory--ticket-prs "T7")) '(5201 5202)))
+    (let (opened)
+      (cl-letf (((symbol-function 'factory--decrypt-file) (lambda (_) nil))
+                ((symbol-function 'browse-url) (lambda (url &rest _) (setq opened url)))
+                ((symbol-function 'completing-read) (lambda (_p choices &rest _) (caar (last choices)))))
+        (factory-open-pr "/tmp/factory/T7/"))
+      (should (equal opened "https://github.com/homeroom/api/pull/5202")))))
+
 (ert-deftest factory-test-session-name-from-signed-title ()
   (cl-letf (((symbol-function 'factory--brief-keyword)
              (lambda (_dir _kw) "T11418 GQ2: union order::breaks *sometimes*")))

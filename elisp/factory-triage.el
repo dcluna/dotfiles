@@ -96,6 +96,7 @@ SELECT t.id, t.rec, t.title, t.type, t.owner, t.description, t.hash, t.in_view, 
        g.priority, g.drive, g.risk, g.reward, g.action, g.reason, g.model, g.graded_at,
        coalesce(d.parked, 0) AS parked, d.deep_at,
        w.workspace, w.bookmark, w.stack, w.pr, s.session_id, s.name AS session_name,
+       (SELECT group_concat('#' || number, ' ') FROM prs WHERE ticket = t.id) AS prs,
        g.hash IS NOT t.hash AS stale
 FROM tickets t
 LEFT JOIN grades g ON g.rowid = (SELECT max(rowid) FROM grades WHERE id = t.id)
@@ -337,7 +338,8 @@ Empty input shows everything."
 
 (defun factory-triage--status (tk)
   (let ((dir (factory-triage--dir (plist-get tk :id))))
-    (cond ((file-exists-p (expand-file-name "agent.org.gpg" dir)) "agent")
+    (cond ((plist-get tk :prs) "PR")
+          ((file-exists-p (expand-file-name "agent.org.gpg" dir)) "agent")
           ((file-exists-p (expand-file-name "brief.org.gpg" dir)) "brief")
           ((file-exists-p (expand-file-name "brief-draft.org.gpg" dir)) "draft")
           ((plist-get tk :deep_at) "researching")
@@ -409,6 +411,8 @@ extra room is for the sort arrow next to the label."
         (list :name "Status" :width (factory-triage--fit "Status" '("researching" "ungraded"))
               :getter (lambda (tk _) (factory-triage--status tk)))
         ;; w opens the workspace; the bookmark says what's in it.
+        (list :name "PR" :max-width (factory-triage--fit "" '("#00000 #00000 #00000"))
+              :getter (lambda (tk _) (or (plist-get tk :prs) "")))
         (list :name "Bookmark" :max-width (factory-triage--fit "" (list (make-string 30 ?x)))
               :getter (lambda (tk _) (or (plist-get tk :bookmark) "")))
         ;; Some titles are whole bug reports, newlines included.
@@ -627,6 +631,11 @@ Regrades already graded ones; the reasons show on r."
   (interactive)
   (factory-review-draft (factory-triage--dir (factory-triage--id))))
 
+(defun factory-triage-open-pr ()
+  "Open this ticket's pull request in the browser."
+  (interactive)
+  (factory-open-pr (factory-triage--dir (factory-triage--id))))
+
 (defun factory-triage-workspace ()
   "Open this ticket's workspace in majutsu."
   (interactive)
@@ -644,6 +653,7 @@ Regrades already graded ones; the reasons show on r."
   "d" #'factory-triage-review-draft
   "s" #'factory-triage-start-agent
   "w" #'factory-triage-workspace
+  "O" #'factory-triage-open-pr
   "o" #'factory-triage-browse
   "m" #'factory-triage-mark
   "u" #'factory-triage-unmark
@@ -711,6 +721,7 @@ S sorts by the column at point; column names stay in the header line.
     ("d" "Review drafted brief" factory-triage-review-draft)
     ("s" "Sessions: work / research" factory-triage-start-agent)
     ("w" "Its workspace (majutsu)" factory-triage-workspace)
+    ("O" "Its pull request" factory-triage-open-pr)
     ("o" "Open in Airtable" factory-triage-browse)]
    ["Funnel"
     ("F" "Fetch the view (no model)" factory-triage-fetch)
