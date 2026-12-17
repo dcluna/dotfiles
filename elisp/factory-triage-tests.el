@@ -85,11 +85,9 @@
                 ((symbol-function 'factory-triage-reasons) (lambda () (push 'reasons opened))))
         (with-temp-buffer
           (factory-triage-mode)
-          (factory-triage--refresh)
-          (tabulated-list-print)
+          (factory-triage--render)
           (dolist (id '("T1" "T2"))
-            (goto-char (point-min))
-            (search-forward id)
+            (factory-triage--goto-ticket id)
             (factory-triage-open))))
       (should (equal (nreverse opened)
                      (list (list 'thread (expand-file-name "T1" factory-root)) 'reasons))))))
@@ -126,16 +124,26 @@
       (cl-letf (((symbol-function 'factory-triage--grade) (lambda (ids &rest _) (push ids graded))))
         (with-temp-buffer
           (factory-triage-mode)
-          (factory-triage--refresh)
-          (tabulated-list-print)
-          (goto-char (point-min))
-          (search-forward "T2")
+          (factory-triage--render)
+          (factory-triage--goto-ticket "T2")
           (factory-triage-grade)
           (dolist (id '("T1" "T3"))
-            (goto-char (point-min)) (search-forward id) (factory-triage-mark))
-          (factory-triage-grade)))
+            (factory-triage--goto-ticket id)
+            (factory-triage-mark))
+          (should (equal (sort (copy-sequence factory-triage--marks) #'string<) '("T1" "T3")))
+          (factory-triage-grade)
+          (should-not factory-triage--marks)))
       (should (equal (mapcar (lambda (ids) (sort ids #'string<)) (nreverse graded))
                      '(("T2") ("T1" "T3")))))))
+
+(defun factory-triage-test--ids-on-screen ()
+  (let (ids)
+    (save-excursion
+      (goto-char (point-min))
+      (while (text-property-search-forward 'vtable-object nil (lambda (_ v) v))
+        (let ((id (plist-get (get-text-property (1- (point)) 'vtable-object) :id)))
+          (unless (equal id (car ids)) (push id ids)))))
+    (nreverse ids)))
 
 (ert-deftest factory-triage-test-old-database-gets-date-columns ()
   (factory-triage-test--with-db
@@ -162,16 +170,32 @@
            (factory-triage-test--record "T3" "graded" "" "2026-06-01T00:00:00.000Z"))
      t)
     (factory-triage--add-grade "T3" '(:priority 3 :drive "low"))
+    (factory-triage--add-grade "T1" '(:priority 3 :drive "high"))
     (with-temp-buffer
       (factory-triage-mode)
-      (factory-triage--refresh)
-      ;; Graded first by priority, then most recently updated.
-      (should (equal (mapcar #'car tabulated-list-entries) '("T3" "T2" "T1")))
-      (let ((by-drive (factory-triage--by-level 4)))
-        (should (funcall by-drive (factory-triage--row (list :id "a" :drive "high"))
-                         (factory-triage--row (list :id "b" :drive "low"))))
-        (should-not (funcall by-drive (factory-triage--row (list :id "b"))
-                             (factory-triage--row (list :id "a" :drive "medium"))))))))
+      (factory-triage--render)
+      ;; By priority, then most recently updated (T3 was filed after T1).
+      (should (equal (factory-triage-test--ids-on-screen) '("T3" "T1" "T2")))
+      ;; Sorting by Drive ranks high > low > ungraded, not alphabetically,
+      ;; and a refresh keeps the sort.
+      (setf (vtable-sort-by factory-triage--table) '((5 . ascend)))
+      (factory-triage--render)
+      (should (equal (factory-triage-test--ids-on-screen) '("T1" "T3" "T2"))))))
+
+(ert-deftest factory-triage-test-marks-survive-a-refresh ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (mapcar (lambda (id) (factory-triage-test--record id id "")) '("T1" "T2")) t)
+    (with-temp-buffer
+      (factory-triage-mode)
+      (factory-triage--render)
+      (factory-triage--goto-ticket "T2")
+      (factory-triage-mark)
+      (factory-triage--render)
+      (factory-triage--goto-ticket "T2")
+      (should (string-prefix-p "D" (buffer-substring (line-beginning-position) (line-end-position))))
+      ;; Point stays on the same ticket across a refresh.
+      (factory-triage--render)
+      (should (equal (factory-triage--id) "T2")))))
 
 ;;;; Keys
 
@@ -216,6 +240,15 @@
       (should (eq (key-binding "t") 'factory-triage-tickets))
       (should (eq (key-binding "D") 'factory-triage-deep-marked))
       (should (eq (key-binding "?") 'factory-triage-dispatch))
-      (should (eq (key-binding "gr") 'revert-buffer)))))
+      (should (eq (key-binding "gr") 'revert-buffer))
+      ;; On a table row, vtable's keymap sits above evil's: ours must still win.
+      (factory-triage--merge (list (factory-triage-test--record "T1" "A" "")) t)
+      (factory-triage--render)
+      (factory-triage--goto-ticket "T1")
+      (should (eq (key-binding "t") 'factory-triage-tickets))
+      (should (eq (key-binding "gr") 'revert-buffer))
+      (should (eq (key-binding "gg") 'beginning-of-buffer))
+      (should (eq (key-binding "S") 'vtable-sort-by-current-column))
+      (should (eq (key-binding "j") 'evil-next-visual-line)))))
 
 ;;; factory-triage-tests.el ends here

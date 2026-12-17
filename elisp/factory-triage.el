@@ -26,6 +26,7 @@
 (require 'url-http)
 (require 'sqlite)
 (require 'sqlite-mode)
+(require 'vtable)
 
 (defvar url-http-response-status)
 (defvar url-http-end-of-headers)
@@ -366,47 +367,87 @@ Empty input shows everything."
               (concat "WHERE in_view AND NOT parked AND coalesce(action, '') NOT IN ('park', 'close')"
                       order))))))
 
-(defun factory-triage--short (level)
-  (pcase level ("high" "high") ("medium" "med") ("low" "low") (_ "?")))
-
 (defun factory-triage--date (iso) (if iso (substring iso 0 10) ""))
 
-(defun factory-triage--row (tk)
-  (list (plist-get tk :id)
-        (vector (plist-get tk :id)
-                (factory-triage--date (plist-get tk :filed_at))
-                (factory-triage--date (plist-get tk :updated_at))
-                (if-let* ((p (plist-get tk :priority))) (number-to-string p) "?")
-                (factory-triage--short (plist-get tk :drive))
-                (factory-triage--short (plist-get tk :risk))
-                (factory-triage--short (plist-get tk :reward))
-                (or (plist-get tk :action) "")
-                (factory-triage--status tk)
-                (or (plist-get tk :title) ""))))
+(defun factory-triage--rank (level)
+  "Sort key for a drive/risk/reward LEVEL: high first, ungraded last."
+  (or (seq-position '("high" "medium" "low") level) 3))
 
-(defun factory-triage--by-level (col)
-  "Sort predicate for COL: high, med, low, then ungraded."
-  (lambda (a b)
-    (let ((rank (lambda (e) (or (seq-position '("high" "med" "low") (aref (cadr e) col)) 3))))
-      (< (funcall rank a) (funcall rank b)))))
+(defun factory-triage--rank-label (rank) (nth rank '("high" "med" "low" "?")))
 
-(defun factory-triage--refresh ()
-  (setq tabulated-list-entries (mapcar #'factory-triage--row (factory-triage--visible))))
+(defun factory-triage--short (level) (factory-triage--rank-label (factory-triage--rank level)))
 
-(defun factory-triage--header ()
+(defvar factory-triage--table-map)
+(defvar-local factory-triage--table nil "The vtable on screen.")
+(defvar-local factory-triage--marks nil "Ticket IDs marked with m.")
+
+(defun factory-triage--level-column (name prop)
+  (list :name name :min-width 4
+        :getter (lambda (tk _) (factory-triage--rank (plist-get tk prop)))
+        :formatter #'factory-triage--rank-label))
+
+(defun factory-triage--columns ()
+  "Columns; Pri and the levels sort as numbers, so S ranks them properly."
+  (list (list :name "" :width 1
+              :getter (lambda (tk _) (if (member (plist-get tk :id) factory-triage--marks) "D" "")))
+        (list :name "Ticket" :getter (lambda (tk _) (plist-get tk :id)))
+        (list :name "Filed" :getter (lambda (tk _) (factory-triage--date (plist-get tk :filed_at))))
+        (list :name "Updated" :getter (lambda (tk _) (factory-triage--date (plist-get tk :updated_at))))
+        (list :name "Pri" :align 'right
+              :getter (lambda (tk _) (or (plist-get tk :priority) 9))
+              :formatter (lambda (p) (if (eql p 9) "?" (number-to-string p))))
+        (factory-triage--level-column "Drive" :drive)
+        (factory-triage--level-column "Risk" :risk)
+        (factory-triage--level-column "Reward" :reward)
+        (list :name "Says" :getter (lambda (tk _) (or (plist-get tk :action) "")))
+        (list :name "Status" :getter (lambda (tk _) (factory-triage--status tk)))
+        ;; Some titles are whole bug reports, newlines included.
+        (list :name "Title" :max-width "60%"
+              :getter (lambda (tk _) (string-clean-whitespace (or (plist-get tk :title) ""))))))
+
+(defun factory-triage--summary-line (shown)
   (let ((in-view (caar (sqlite-select (factory-triage--db) "SELECT count(*) FROM tickets WHERE in_view"))))
-    (format " %s · %d shown of %d in view · P %s hidden · F fetch · a grade · ? menu"
+    (format "%s · %d shown of %d in view · P %s hidden · ? menu"
             (if factory-triage--only (string-join factory-triage--only " ") "untriaged view")
-            (length tabulated-list-entries) in-view
-            (if factory-triage--show-hidden "hides" "shows"))))
+            shown in-view (if factory-triage--show-hidden "hides" "shows"))))
+
+(defun factory-triage--goto-ticket (id)
+  "Move to ID's row; return non-nil when found."
+  (let ((start (point)))
+    (goto-char (point-min))
+    (if-let* ((match (text-property-search-forward
+                      'vtable-object id (lambda (id obj) (equal id (plist-get obj :id))))))
+        (goto-char (prop-match-beginning match))
+      (goto-char start)
+      nil)))
+
+(defun factory-triage--render ()
+  "Draw the table from the database, keeping sort order, marks and point."
+  (let* ((inhibit-read-only t)
+         (sort-by (and factory-triage--table (vtable-sort-by factory-triage--table)))
+         (id (plist-get (vtable-current-object) :id))
+         (line (line-number-at-pos))
+         (objects (factory-triage--visible)))
+    (erase-buffer)
+    (insert (propertize (factory-triage--summary-line (length objects)) 'face 'shadow) "\n\n")
+    (setq factory-triage--table
+          (and objects
+               (make-vtable :columns (factory-triage--columns) :objects objects :sort-by sort-by
+                            :keymap factory-triage--table-map)))
+    (unless objects (insert "No tickets here.  F fetches the view; t fetches the ones you name.\n"))
+    (unless (and id (factory-triage--goto-ticket id))
+      (goto-char (point-min))
+      (forward-line (1- line)))
+    (setq mode-line-process (format " %d" (length objects)))))
 
 (defun factory-triage--redisplay ()
   (when-let* ((buf (get-buffer "*factory triage*")))
     (with-current-buffer buf
-      (factory-triage--refresh)
-      (tabulated-list-print t))))
+      (let ((win (get-buffer-window buf t)))
+        (if win (with-selected-window win (factory-triage--render)) (factory-triage--render))))))
 
-(defun factory-triage--id () (or (tabulated-list-get-id) (user-error "factory: no ticket here")))
+(defun factory-triage--id ()
+  (or (plist-get (vtable-current-object) :id) (user-error "factory: no ticket here")))
 
 (defun factory-triage-reasons ()
   "Show this ticket's grades, reason and text.
@@ -476,44 +517,51 @@ Only this view uses it; nothing goes to Airtable."
   (setq factory-triage--show-hidden (not factory-triage--show-hidden))
   (factory-triage--redisplay))
 
+(defun factory-triage--set-mark (on)
+  (let ((tk (or (vtable-current-object) (user-error "factory: no ticket here"))))
+    (setq factory-triage--marks (if on
+                                    (cl-adjoin (plist-get tk :id) factory-triage--marks :test #'equal)
+                                  (delete (plist-get tk :id) factory-triage--marks)))
+    (vtable-update-object factory-triage--table tk)
+    (forward-line 1)))
+
 (defun factory-triage-mark ()
-  "Mark this ticket for deep triage."
+  "Mark this ticket, for grading (a) or research (D)."
   (interactive)
-  (tabulated-list-put-tag "D" t))
+  (factory-triage--set-mark t))
 
 (defun factory-triage-unmark ()
   "Unmark this ticket."
   (interactive)
-  (tabulated-list-put-tag " " t))
+  (factory-triage--set-mark nil))
 
-(defun factory-triage--marked ()
-  (let (ids)
-    (save-excursion
-      (goto-char (point-min))
-      (while (not (eobp))
-        (when (eq (char-after) ?D) (push (tabulated-list-get-id) ids))
-        (forward-line 1)))
-    (nreverse ids)))
+(defun factory-triage--take-marked ()
+  "The marked tickets, or this one; clears the marks."
+  (prog1 (or (reverse factory-triage--marks) (list (factory-triage--id)))
+    (setq factory-triage--marks nil)))
 
 (defun factory-triage-deep-marked ()
   "Start an intake agent on the marked tickets, or on this one."
   (interactive)
-  (let ((ids (or (factory-triage--marked) (list (factory-triage--id)))))
+  (let ((ids (or (reverse factory-triage--marks) (list (factory-triage--id)))))
     (when (yes-or-no-p (format "Research and draft briefs for %s? " (string-join ids ", ")))
+      (setq factory-triage--marks nil)
       (factory-triage-deep ids))))
 
 (defun factory-triage-grade ()
   "Grade the marked tickets, or this one, from their title and text.
 Regrades already graded ones; the reasons show on r."
   (interactive)
-  (let ((ids (or (factory-triage--marked) (list (factory-triage--id)))))
+  (let ((ids (factory-triage--take-marked)))
     (message "factory: grading %s" (string-join ids ", "))
+    (factory-triage--render)
     (factory-triage--grade ids)))
 
 (defun factory-triage-grade-all ()
   "Grade every shown ticket that has no grades for its current text."
   (interactive)
-  (let ((ids (seq-filter #'factory-triage--stale-p (mapcar #'car tabulated-list-entries))))
+  (let ((ids (seq-filter #'factory-triage--stale-p
+                         (mapcar (lambda (tk) (plist-get tk :id)) (factory-triage--visible)))))
     (cond ((null ids) (message "factory: nothing ungraded here"))
           ((yes-or-no-p (format "Grade %d ticket(s) in %d model call(s)? " (length ids)
                                 (ceiling (length ids) (float factory-triage--batch))))
@@ -549,33 +597,31 @@ Regrades already graded ones; the reasons show on r."
   "e" #'factory-triage-open-db
   "?" #'factory-triage-dispatch)
 
-(define-derived-mode factory-triage-mode tabulated-list-mode "Factory-Triage"
+(defvar-keymap factory-triage--table-map
+  :doc "On table rows: vtable's own keys (S sort, { } width), under ours.
+vtable binds g to its own refresh, which would swallow evil's gg and
+gr there, so both are bound here too."
+  :parent factory-triage-mode-map
+  "g g" #'beginning-of-buffer
+  "g r" #'revert-buffer)
+
+(define-derived-mode factory-triage-mode special-mode "Factory-Triage"
   "Graded tickets.  RET opens a ticket's thread (or its reasons), m marks,
 D sends the marked ones to an intake agent, ? shows a menu of every action.
+S sorts by the column at point; column names stay in the header line.
 
 \\{factory-triage-mode-map}"
-  ;; Title goes last: tabulated-list never truncates the last column, so
-  ;; it gets the rest of the window.  S sorts by the column at point.
-  (setq tabulated-list-format
-        (vector '("Ticket" 7 t) '("Filed" 10 t) '("Updated" 10 t) '("Pri" 3 t)
-                `("Drive" 5 ,(factory-triage--by-level 4)) `("Risk" 5 ,(factory-triage--by-level 5))
-                `("Rew" 5 ,(factory-triage--by-level 6)) '("Says" 6 t) '("Status" 11 t) '("Title" 0 t))
-        tabulated-list-padding 2
-        ;; Column names go in the buffer; the header line shows counts.
-        tabulated-list-use-header-line nil
-        header-line-format '(:eval (factory-triage--header)))
-  (add-hook 'tabulated-list-revert-hook #'factory-triage--refresh nil t)
-  (tabulated-list-init-header))
+  (setq-local truncate-lines t
+              revert-buffer-function (lambda (&rest _) (factory-triage--render))))
 
 ;;;###autoload
 (defun factory-triage ()
-  "Show graded tickets, most urgent first.  F fetches and grades."
+  "Show graded tickets, most urgent first.  F fetches, a grades."
   (interactive)
   (with-current-buffer (get-buffer-create "*factory triage*")
     (unless (derived-mode-p 'factory-triage-mode) (factory-triage-mode))
-    (factory-triage--refresh)
-    (tabulated-list-print t)
-    (pop-to-buffer-same-window (current-buffer))))
+    (pop-to-buffer-same-window (current-buffer))
+    (factory-triage--render)))
 
 (defun factory-triage--summary (ticket)
   "Grades for TICKET's thread header."
@@ -613,7 +659,7 @@ D sends the marked ones to an intake agent, ? shows a menu of every action.
    ["View"
     ("P" "Show / hide parked" factory-triage-toggle-hidden)
     ("g" "Refresh (gr in the table)" revert-buffer)
-    ("S" "Sort by column at point (again: reverse)" tabulated-list-sort)
+    ("S" "Sort by column at point (again: reverse)" vtable-sort-by-current-column)
     ("i" "Inbox" factory-inbox)
     ("e" "Browse the database (sqlite-mode)" factory-triage-open-db)]])
 
