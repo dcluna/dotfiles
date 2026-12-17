@@ -45,7 +45,8 @@ may print the array, fenced or not."
 
 (defconst factory-triage--fields
   '((id . fldhgRd5K80aIvxTw) (desc . fld8J2OACjkyPSSZ8) (type . fldOhw1lA3pVHzZCm)
-    (owner . fldmpQDTC9zALnfQP) (filed . fldC7THTNHhFBdSGN) (updated . fldBJLBTCLAtiqVPc))
+    (owner . fldmpQDTC9zALnfQP) (filed . fldC7THTNHhFBdSGN) (updated . fldBJLBTCLAtiqVPc)
+    (state . fldK4bvhlliaw70lo))
   "Airtable field IDs we read.")
 
 (defconst factory-triage--batch 20)
@@ -88,11 +89,12 @@ Tickets, one JSON object per line:
     ;; Columns added after the first release, for databases made before them.
     "ALTER TABLE tickets ADD COLUMN filed_at TEXT"
     "ALTER TABLE tickets ADD COLUMN updated_at TEXT"
+    "ALTER TABLE tickets ADD COLUMN state TEXT"
     ;; Rebuilt on every open so it always lists the current columns.
     "DROP VIEW IF EXISTS triage"
     "CREATE VIEW triage AS
 SELECT t.id, t.rec, t.title, t.type, t.owner, t.description, t.hash, t.in_view, t.fetched_at,
-       t.filed_at, t.updated_at,
+       t.filed_at, t.updated_at, t.state,
        g.priority, g.drive, g.risk, g.reward, g.action, g.reason, g.model, g.graded_at,
        coalesce(d.parked, 0) AS parked, d.deep_at,
        w.workspace, w.bookmark, w.stack, w.pr, s.session_id, s.name AS session_name,
@@ -220,19 +222,20 @@ With IN-VIEW, they are the whole view: flag the rest as gone."
               (push id ids)
               (sqlite-execute
                db "INSERT INTO tickets (id, rec, title, type, owner, description, hash, in_view, fetched_at,
-                     filed_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     filed_at, updated_at, state)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET
   rec = excluded.rec, title = excluded.title, type = excluded.type, owner = excluded.owner,
   description = excluded.description, hash = excluded.hash,
   in_view = excluded.in_view OR tickets.in_view, fetched_at = excluded.fetched_at,
-  filed_at = excluded.filed_at, updated_at = excluded.updated_at"
+  filed_at = excluded.filed_at, updated_at = excluded.updated_at, state = excluded.state"
                (list id (alist-get 'id rec) title type
                      (alist-get 'name (factory-triage--field rec 'owner)) desc
                      (secure-hash 'sha1 (concat type "\0" title "\0" desc))
                      (if in-view 1 0) now
                      (or (factory-triage--field rec 'filed) (alist-get 'createdTime rec))
-                     (factory-triage--field rec 'updated))))))))
+                     (factory-triage--field rec 'updated)
+                     (factory-triage--field rec 'state))))))))
     (nreverse ids)))
 
 ;;;; Airtable updates
@@ -244,7 +247,7 @@ ON CONFLICT (id) DO UPDATE SET
 ;;   - c in the table: the same moves by hand, refused with the reason
 ;;     when the rules forbid them
 
-(defconst factory-triage--state-field 'fldK4bvhlliaw70lo)
+(defconst factory-triage--state-field (alist-get 'state factory-triage--fields))
 
 (defcustom factory-triage-unstarted-states '("Pending" "Next")
   "States that starting work replaces with In Process, like an empty one."
@@ -305,12 +308,18 @@ Signals a `user-error' saying why when the rules forbid it."
 
 (defun factory-triage--set-state (ticket to)
   (let* ((path (factory-triage--record-path ticket))
-         (set (factory-triage--changes ticket to (factory-triage--fields path))))
+         (fields (factory-triage--fields path))
+         (set (progn (factory-triage--store-state ticket (alist-get factory-triage--state-field fields))
+                     (factory-triage--changes ticket to fields))))
     (if (not set)
         (message "factory: %s is already %s and yours" ticket to)
       (factory-triage--request "PATCH" path nil `((fields . ,set)))
+      (factory-triage--store-state ticket to)
       (message "factory: %s is %s in Airtable%s" ticket to
                (if (assq (alist-get 'owner factory-triage--fields) set) ", owned by you" "")))))
+
+(defun factory-triage--store-state (ticket state)
+  (sqlite-execute (factory-triage--db) "UPDATE tickets SET state = ? WHERE id = ?" (list state ticket)))
 
 (defun factory-triage-set-state (ticket to)
   "Move TICKET's Airtable state to TO, when the rules allow:
@@ -319,7 +328,8 @@ none; someone else's ticket is refused); To Test from In Process once
 all its recorded PRs are merged."
   (interactive (list (factory-triage--id)
                      (completing-read "Airtable state: " '("In Process" "To Test") nil t)))
-  (factory-triage--set-state ticket to))
+  (unwind-protect (factory-triage--set-state ticket to)
+    (when (derived-mode-p 'factory-triage-mode) (factory-triage--render))))
 
 (defun factory-triage--post-prs (ticket)
   "Comment each of TICKET's PRs on its Airtable record, once."
@@ -549,6 +559,9 @@ extra room is for the sort arrow next to the label."
               :getter (lambda (tk _) (or (plist-get tk :action) "")))
         (list :name "Status" :width (factory-triage--fit "Status" '("researching" "ungraded"))
               :getter (lambda (tk _) (factory-triage--status tk)))
+        ;; Airtable's State, as of the last fetch or c.
+        (list :name "State" :max-width (factory-triage--fit "" '("Deferred / Backlog"))
+              :getter (lambda (tk _) (or (plist-get tk :state) "")))
         ;; w opens the workspace; the bookmark says what's in it.
         (list :name "PR" :max-width (factory-triage--fit "" '("#00000 #00000 #00000"))
               :getter (lambda (tk _) (or (plist-get tk :prs) "")))
@@ -747,6 +760,14 @@ Only this view uses it; nothing goes to Airtable."
       (setq factory-triage--marks nil)
       (factory-triage-deep ids))))
 
+(defun factory-triage-pull ()
+  "Fetch the marked tickets, or this one, again from Airtable."
+  (interactive)
+  (let ((ids (factory-triage--take-marked)))
+    (factory-triage--merge (factory-triage--fetch ids))
+    (factory-triage--render)
+    (message "factory: pulled %s from Airtable" (string-join ids ", "))))
+
 (defun factory-triage-grade ()
   "Grade the marked tickets, or this one, from their title and text.
 Regrades already graded ones; the reasons show on r."
@@ -803,6 +824,7 @@ Regrades already graded ones; the reasons show on r."
   "P" #'factory-triage-toggle-hidden
   "F" #'factory-triage-fetch
   "t" #'factory-triage-tickets
+  "f" #'factory-triage-pull
   "a" #'factory-triage-grade
   "A" #'factory-triage-grade-all
   "i" #'factory-inbox
@@ -868,6 +890,7 @@ S sorts by the column at point; column names stay in the header line.
    ["Funnel"
     ("F" "Fetch the view (no model)" factory-triage-fetch)
     ("t" "Fetch only some tickets (no model)" factory-triage-tickets)
+    ("f" "Pull this / marked again (no model)" factory-triage-pull)
     ("a" "Grade this / marked (Haiku)" factory-triage-grade)
     ("A" "Grade all ungraded shown (Haiku)" factory-triage-grade-all)
     ("m" "Mark for research" factory-triage-mark)

@@ -366,6 +366,25 @@
 
 ;;;; Airtable updates
 
+(ert-deftest factory-triage-test-airtable-state-kept-and-pulled ()
+  (factory-triage-test--with-db
+    (let ((rec (factory-triage-test--record "T1" "Crash" "boom")))
+      (push '(fldK4bvhlliaw70lo . "Pending") (alist-get 'fields rec))
+      (factory-triage--merge (list rec) t))
+    (should (equal (factory-triage--get "T1" :state) "Pending"))
+    (with-temp-buffer
+      (factory-triage-mode)
+      (cl-letf (((symbol-function 'factory-triage--id) (lambda () "T1"))
+                ((symbol-function 'factory-triage--fetch)
+                 (lambda (ids)
+                   (should (equal ids '("T1")))
+                   (let ((rec (factory-triage-test--record "T1" "Crash" "boom")))
+                     (push '(fldK4bvhlliaw70lo . "In Process") (alist-get 'fields rec))
+                     (list rec)))))
+        (factory-triage-pull))
+      (should (equal (factory-triage--get "T1" :state) "In Process"))
+      (should (string-match-p "In Process" (buffer-string))))))
+
 (defmacro factory-triage-test--with-airtable (fields &rest body)
   "Run BODY with T1 stored and Airtable faked: GETs answer FIELDS,
 every call is pushed onto `calls' as (METHOD PATH BODY)."
