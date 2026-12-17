@@ -299,4 +299,37 @@ CALLS collects (start NAME PROMPT ID) and (resume NAME ID)."
                          "11111111-2222-3333-4444-555555555555")))
       (kill-buffer "*old t2*"))))
 
+(ert-deftest factory-test-intake-only-ticket-reopens-without-brief ()
+  ;; Research happens before any brief: s must reopen it, not demand one.
+  (factory-test--with-ticket
+    (factory--save-session "intake 1" '(:id "aaaa" :name "intake 1") "intake" '("T2"))
+    (save-window-excursion (factory-start-agent dir))
+    (should (equal calls '((resume "intake 1" "aaaa"))))))
+
+(ert-deftest factory-test-several-sessions-open-a-menu ()
+  (factory-test--with-ticket
+    (factory--encrypt-file brief "* Goal\nFix it.\n" t)
+    (factory--save-session "intake 1" '(:id "aaaa" :name "intake 1" :started "1") "intake" '("T2" "T9"))
+    (save-window-excursion (factory-start-agent dir))
+    ;; One intake session only: reopened directly; then the ticket session.
+    (should (equal (car calls) '(resume "intake 1" "aaaa")))
+    (let ((menu nil))
+      (cl-letf (((symbol-function 'transient-setup) (lambda (name &rest _) (setq menu name))))
+        (factory--save-session "T2" '(:id "bbbb" :name "T2 factory ticket" :started "2"))
+        (save-window-excursion (factory-start-agent dir)))
+      (should (eq menu 'factory-session-menu))
+      ;; Ticket's own session first, then research; T9 sees only the research.
+      (should (equal (mapcar (lambda (s) (plist-get s :id)) factory--menu-sessions) '("bbbb" "aaaa")))
+      (should (equal (mapcar (lambda (s) (plist-get s :id)) (factory--ticket-sessions "T9")) '("aaaa")))
+      ;; The menu offers each session plus nothing else (the ticket has its own).
+      (should (equal (mapcar (lambda (c) (plist-get (if (vectorp c) (aref c 2) (cdr c)) :key))
+                             (factory--session-menu-children nil))
+                     '("1" "2")))
+      ;; C-u s always asks, even with one session.
+      (setq menu nil)
+      (cl-letf (((symbol-function 'transient-setup) (lambda (name &rest _) (setq menu name))))
+        (sqlite-execute (factory--db) "DELETE FROM sessions WHERE id = 'intake 1'")
+        (save-window-excursion (factory-start-agent dir t)))
+      (should (eq menu 'factory-session-menu)))))
+
 ;;; factory-tests.el ends here

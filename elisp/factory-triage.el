@@ -333,7 +333,7 @@ Empty input shows everything."
                        (factory-triage--deep-prompt ids) (plist-get session :id))))
     ;; Kept like ticket sessions, so research can be reopened from its link.
     (factory--save-session (plist-get session :name)
-                           (plist-put session :buffer (and buf (buffer-name buf))) "intake")
+                           (plist-put session :buffer (and buf (buffer-name buf))) "intake" ids)
     (push (factory--session-link session) org-stored-links)
     (dolist (id ids) (factory-triage--decide id "deep_at" (format-time-string "%F")))
     (factory-triage--redisplay)

@@ -252,6 +252,8 @@ ID is nil when the subtree has no valid :ID:."
   '("CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, session_id TEXT, name TEXT, buffer TEXT, started_at TEXT,
   kind TEXT NOT NULL DEFAULT 'ticket')"
+    "CREATE TABLE IF NOT EXISTS session_tickets (
+  session_id TEXT NOT NULL, ticket TEXT NOT NULL, PRIMARY KEY (session_id, ticket))"
     "CREATE TABLE IF NOT EXISTS workspaces (
   id TEXT PRIMARY KEY, workspace TEXT, bookmark TEXT, stack TEXT, pr TEXT, updated_at TEXT)"
     ;; Columns added later, for databases made before them.
@@ -685,13 +687,32 @@ Constraints as your instructions."
                                        (list ticket)))))
     (list :id (nth 0 row) :name (nth 1 row) :buffer (nth 2 row) :started (nth 3 row))))
 
-(defun factory--save-session (ticket session &optional kind)
-  "Record SESSION for TICKET in `factory-db'.  KIND defaults to \"ticket\"."
-  (sqlite-execute (factory--db)
-                  "INSERT OR REPLACE INTO sessions (id, session_id, name, buffer, started_at, kind)
+(defun factory--save-session (key session &optional kind tickets)
+  "Record SESSION under KEY in `factory-db', linked to TICKETS.
+KIND defaults to \"ticket\", where KEY is the ticket and TICKETS
+defaults to it; an intake session lists every ticket it researched."
+  (let ((db (factory--db))
+        (kind (or kind "ticket")))
+    (with-sqlite-transaction db
+      (sqlite-execute db "INSERT OR REPLACE INTO sessions (id, session_id, name, buffer, started_at, kind)
 VALUES (?, ?, ?, ?, ?, ?)"
-                  (list ticket (plist-get session :id) (plist-get session :name)
-                        (plist-get session :buffer) (plist-get session :started) (or kind "ticket"))))
+                      (list key (plist-get session :id) (plist-get session :name)
+                            (plist-get session :buffer) (plist-get session :started) kind))
+      (dolist (ticket (or tickets (and (equal kind "ticket") (list key))))
+        (sqlite-execute db "INSERT OR IGNORE INTO session_tickets (session_id, ticket) VALUES (?, ?)"
+                        (list (plist-get session :id) ticket))))))
+
+(defun factory--ticket-sessions (ticket)
+  "Every session about TICKET, its own first.
+Each is a plist (:id :name :buffer :started :kind)."
+  (mapcar (lambda (row) (list :id (nth 0 row) :name (nth 1 row) :buffer (nth 2 row)
+                              :started (nth 3 row) :kind (nth 4 row)))
+          (sqlite-select (factory--db)
+                         "SELECT s.session_id, s.name, s.buffer, s.started_at, s.kind FROM sessions s
+WHERE (s.kind = 'ticket' AND s.id = ?)
+   OR s.session_id IN (SELECT session_id FROM session_tickets WHERE ticket = ?)
+ORDER BY s.kind <> 'ticket', s.started_at"
+                         (list ticket ticket))))
 
 (defun factory--session-name (dir)
   "\"T123 factory ticket - Title\", the title taken from DIR's signed brief.
@@ -730,51 +751,100 @@ else the brief's #+SESSION_BUFFER:."
           (abbreviate-file-name factory-root)
           (abbreviate-file-name dir)))
 
+;;;; Opening sessions
+
+(defun factory--live-buffer (session)
+  "SESSION's buffer, when it's running."
+  (or (when-let* ((name (plist-get session :buffer)) (buf (get-buffer name)))
+        (and (buffer-live-p buf) buf))
+      (and (boundp 'claude-code-org--session-id)
+           (seq-find (lambda (b) (equal (plist-get session :id)
+                                        (buffer-local-value 'claude-code-org--session-id b)))
+                     (buffer-list)))))
+
+(defun factory--open-session (dir session)
+  "Focus SESSION if it runs, else reopen it with its history.  Return its buffer."
+  (let ((buf (or (factory--live-buffer session)
+                 (prog1 (funcall factory-resume-function dir (plist-get session :name) (plist-get session :id))
+                   (message "factory: reopened %s" (plist-get session :name))))))
+    (when (and buf (equal (plist-get session :kind) "ticket"))
+      (puthash (factory--ticket dir) buf factory--sessions))
+    buf))
+
+(defun factory--start-ticket-session (dir)
+  "Start DIR's ticket session under a fresh ID.  Needs a brief signed by you."
+  (let ((ticket (factory--ticket dir)))
+    (unless (cdr (factory--decrypt-file (expand-file-name "brief.org.gpg" dir)))
+      (user-error "factory: %s has no brief signed by you" ticket))
+    (let* ((session (list :id (org-id-uuid) :name (factory--session-name dir)
+                          :started (format-time-string "%FT%T%z")))
+           (buf (funcall factory-start-function dir (plist-get session :name)
+                         (factory--first-prompt dir) (plist-get session :id))))
+      (factory--save-session ticket (plist-put session :buffer (and buf (buffer-name buf))))
+      (push (factory--session-link session) org-stored-links)
+      (push (list (concat "file:" (abbreviate-file-name dir)) (concat ticket " factory")) org-stored-links)
+      (when buf (puthash ticket buf factory--sessions))
+      (message "factory: started %s; C-c C-l in your Tasks heading inserts its links" (plist-get session :name))
+      buf)))
+
+(defun factory--adopt-running (dir)
+  "Record a running ticket session that predates saved IDs (brief's
+#+SESSION_BUFFER:), using the ID claude-code-org read for its link."
+  (let ((ticket (factory--ticket dir)))
+    (unless (seq-find (lambda (s) (equal (plist-get s :kind) "ticket")) (factory--ticket-sessions ticket))
+      (when-let* ((buf (factory--session-buffer dir))
+                  (id (and (boundp 'claude-code-org--session-id)
+                           (buffer-local-value 'claude-code-org--session-id buf))))
+        (factory--save-session ticket (list :id id :name (factory--session-name dir) :buffer (buffer-name buf)
+                                            :started (format-time-string "%FT%T%z")))))))
+
+(defun factory--show (buf) (when buf (pop-to-buffer buf)))
+
+(defvar factory--menu-dir nil "Ticket dir `factory-session-menu' is about.")
+(defvar factory--menu-sessions nil "Sessions `factory-session-menu' offers.")
+
+(defun factory--session-menu-children (_)
+  (transient-parse-suffixes
+   'factory-session-menu
+   (append
+    (seq-map-indexed
+     (lambda (session i)
+       (list (number-to-string (1+ i))
+             (format "%-6s %s  (%s)" (plist-get session :kind) (plist-get session :name)
+                     (if (factory--live-buffer session) "focus" "reopen"))
+             (lambda () (interactive) (factory--show (factory--open-session factory--menu-dir session)))))
+     (seq-take factory--menu-sessions 9))
+    (unless (seq-find (lambda (s) (equal (plist-get s :kind) "ticket")) factory--menu-sessions)
+      (list (list "n" "Start the ticket session (needs a signed brief)"
+                  (lambda () (interactive) (factory--show (factory--start-ticket-session factory--menu-dir)))))))))
+
+(transient-define-prefix factory-session-menu ()
+  "Pick one of a ticket's sessions to focus or reopen."
+  [:class transient-column
+   :description (lambda () (format "Sessions for %s" (factory--ticket factory--menu-dir)))
+   :setup-children factory--session-menu-children])
+
 ;;;###autoload
-(defun factory-start-agent (dir)
-  "Show DIR's agent session, resuming or starting it as needed.
-A live buffer is shown as is.  A session started here before (its ID is
-in `factory-db') is resumed with its whole history, so one
-ticket keeps one conversation.  Otherwise a new session starts under a
-fresh ID.  Needs a brief signed by you.  The session name and first
-prompt are built here from the ticket name; nothing from the ticket's
-files goes into them.  Links to the session and the ticket folder land
-in `org-stored-links' for your Tasks heading."
-  (interactive (list (factory--read-ticket)))
+(defun factory-start-agent (dir &optional choose)
+  "Focus, reopen or start DIR's agent session.
+With one session (or none), act on it directly: focus it when it runs,
+reopen it with its whole history when it doesn't, start it when there
+is none (that needs a brief signed by you).  With several (the ticket's
+own plus intake research), or with prefix arg CHOOSE, pick from a menu.
+Session names and first prompts are built here from the ticket name and
+signed brief; nothing the agent wrote goes into them."
+  (interactive (list (factory--read-ticket) current-prefix-arg))
   (let ((ticket (factory--ticket dir)))
     (unless (string-match-p "\\`[A-Za-z0-9_-]+\\'" ticket)
       (user-error "factory: ticket names are letters, digits, - and _ only: %s" ticket))
-    (unless (cdr (factory--decrypt-file (expand-file-name "brief.org.gpg" dir)))
-      (user-error "factory: %s has no brief signed by you" ticket))
-    (let* ((saved (factory--saved-session ticket))
-           (buf (factory--session-buffer dir)))
-      (cond
-       (buf
-        ;; Running but never recorded (started before IDs were kept):
-        ;; adopt the ID claude-code-org read for its link, if any.
-        (when-let* (((not (plist-get saved :id)))
-                    (id (and (boundp 'claude-code-org--session-id)
-                             (buffer-local-value 'claude-code-org--session-id buf))))
-          (factory--save-session ticket (list :id id :name (factory--session-name dir) :buffer (buffer-name buf)
-                                              :started (format-time-string "%FT%T%z")))
-          (message "factory: recorded %s's session %s" ticket id)))
-       ((plist-get saved :id)
-        (setq buf (funcall factory-resume-function dir (plist-get saved :name) (plist-get saved :id)))
-        (message "factory: resumed %s's session" ticket))
-       (t
-        (let ((session (list :id (org-id-uuid) :name (factory--session-name dir)
-                             :started (format-time-string "%FT%T%z"))))
-          (setq buf (funcall factory-start-function dir (plist-get session :name)
-                             (factory--first-prompt dir) (plist-get session :id)))
-          (factory--save-session ticket (plist-put session :buffer (buffer-name buf)))
-          (push (factory--session-link session) org-stored-links)
-          (push (list (concat "file:" (abbreviate-file-name dir)) (concat ticket " factory"))
-                org-stored-links)
-          (message "factory: started %s; C-c C-l in your Tasks heading inserts its links"
-                   (buffer-name buf)))))
-      (when buf
-        (puthash ticket buf factory--sessions)
-        (pop-to-buffer buf)))))
+    (factory--adopt-running dir)
+    (let ((sessions (factory--ticket-sessions ticket)))
+      (cond ((or choose (cdr sessions))
+             (setq factory--menu-dir dir factory--menu-sessions sessions)
+             (transient-setup 'factory-session-menu))
+            (sessions (factory--show (factory--open-session dir (car sessions))))
+            ((factory--session-buffer dir) (factory--show (factory--session-buffer dir)))
+            (t (factory--show (factory--start-ticket-session dir)))))))
 
 (defvar claude-code-terminal-backend)
 (defvar claude-code-program-switches)
