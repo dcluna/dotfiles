@@ -157,23 +157,32 @@ ON CONFLICT (id) DO UPDATE SET %s = excluded.%s" column column column)
   (or (auth-source-pick-first-password :host '("api.airtable.com" "airtable.com"))
       (user-error "factory: no airtable.com entry in auth-source; add one with a personal access token")))
 
-(defun factory-triage--get-page (params)
-  (let* ((url-request-extra-headers `(("Authorization" . ,(concat "Bearer " (factory-triage--token)))))
-         (url (format "https://api.airtable.com/v0/%s/%s?%s" factory-triage-base factory-triage-table
-                      (url-build-query-string params)))
+(defun factory-triage--request (method path &optional params body)
+  "Send METHOD to Airtable's PATH (after /v0/) with query PARAMS and JSON
+BODY; return the parsed answer."
+  (let* ((url-request-method method)
+         (url-request-extra-headers
+          `(("Authorization" . ,(concat "Bearer " (factory-triage--token)))
+            ,@(when body '(("Content-Type" . "application/json")))))
+         (url-request-data (and body (encode-coding-string (json-serialize body) 'utf-8)))
+         (url (concat "https://api.airtable.com/v0/" path
+                      (if params (concat "?" (url-build-query-string params)) "")))
          (buf (url-retrieve-synchronously url t t 30)))
     (unwind-protect
         (with-current-buffer buf
           (unless (eql url-http-response-status 200)
-            (error "factory: Airtable answered %s%s" url-http-response-status
+            (error "factory: Airtable answered %s to %s %s%s" url-http-response-status method path
                    (if (memq url-http-response-status '(401 403))
-                       "; the auth-source entry needs a personal access token (pat...) with data.records:read on this base"
+                       "; the auth-source entry needs a personal access token (pat...) with data.records:read, data.records:write and data.recordComments:write on this base"
                      "")))
           (json-parse-string (decode-coding-string
                               (buffer-substring-no-properties url-http-end-of-headers (point-max))
                               'utf-8)
                              :object-type 'alist :array-type 'list :null-object nil))
       (kill-buffer buf))))
+
+(defun factory-triage--get-page (params)
+  (factory-triage--request "GET" (format "%s/%s" factory-triage-base factory-triage-table) params))
 
 (defun factory-triage--fetch (&optional ids)
   "Records in `factory-triage-view', or the tickets IDS wherever they are."
@@ -225,6 +234,103 @@ ON CONFLICT (id) DO UPDATE SET
                      (or (factory-triage--field rec 'filed) (alist-get 'createdTime rec))
                      (factory-triage--field rec 'updated))))))))
     (nreverse ids)))
+
+;;;; Airtable updates
+;; Plain REST calls, no agent.  They only fill gaps: an owner or state
+;; someone else set is never replaced.
+;;   - new work session: you become Owner, State becomes In Process
+;;   - PR in an agent's * State: one comment with its URL
+;;   - all of a ticket's PRs merged (checked on refresh): In Process -> To Test
+
+(defconst factory-triage--state-field 'fldK4bvhlliaw70lo)
+
+(defcustom factory-triage-unstarted-states '("Pending" "Next")
+  "States that starting work replaces with In Process, like an empty one."
+  :type '(repeat string) :group 'factory)
+
+(defvar factory-triage--me nil "Your Airtable user ID.")
+
+(defun factory-triage--me ()
+  (or factory-triage--me
+      (setq factory-triage--me (alist-get 'id (factory-triage--request "GET" "meta/whoami")))))
+
+(defun factory-triage--record-path (ticket)
+  "API path of TICKET's record, fetching the ticket if it isn't stored."
+  (unless (string-match-p factory-triage--ticket-re ticket) (user-error "factory: not a ticket ID: %s" ticket))
+  (unless (factory-triage--get ticket :rec)
+    (factory-triage--merge (factory-triage--fetch (list ticket))))
+  (format "%s/%s/%s" factory-triage-base factory-triage-table
+          (or (factory-triage--get ticket :rec) (user-error "factory: %s isn't in Airtable" ticket))))
+
+(defun factory-triage--fields (path)
+  (alist-get 'fields (factory-triage--request "GET" path '(("returnFieldsByFieldId" "true")))))
+
+(defun factory-triage-claim (ticket)
+  "Make TICKET yours in Airtable: Owner and In Process, only where unset.
+A ticket someone else owns is left alone; ask them first."
+  (interactive (list (factory-triage--id)))
+  (let* ((path (factory-triage--record-path ticket))
+         (fields (factory-triage--fields path))
+         (owner-field (alist-get 'owner factory-triage--fields))
+         (owner (alist-get owner-field fields))
+         (state (alist-get factory-triage--state-field fields))
+         (me (factory-triage--me))
+         set)
+    (if (and owner (not (equal (alist-get 'id owner) me)))
+        (message "factory: %s belongs to %s; ask them before taking it" ticket (alist-get 'name owner))
+      (unless owner (push `(,owner-field (id . ,me)) set))
+      (when (or (null state) (member state factory-triage-unstarted-states))
+        (push `(,factory-triage--state-field . "In Process") set))
+      (when set (factory-triage--request "PATCH" path nil `((fields . ,set))))
+      (message "factory: %s in Airtable: %s" ticket
+               (if set (string-join (delq nil (list (unless owner "you own it")
+                                                    (and (assq factory-triage--state-field set) "In Process")))
+                                    ", ")
+                 "already yours, state kept")))))
+
+(defun factory-triage--post-prs (ticket)
+  "Comment each of TICKET's PRs on its Airtable record, once."
+  (dolist (url (mapcar #'car (sqlite-select (factory--db) "SELECT url FROM prs WHERE ticket = ? AND commented_at IS NULL ORDER BY first_seen"
+                                            (list ticket))))
+    (factory-triage--request "POST" (concat (factory-triage--record-path ticket) "/comments") nil
+                             `((text . ,(concat "PR: " url))))
+    (sqlite-execute (factory--db) "UPDATE prs SET commented_at = ? WHERE ticket = ? AND url = ?"
+                    (list (format-time-string "%FT%T%z") ticket url))))
+
+(defun factory-triage--merged (ticket url at)
+  "Note URL merged AT; once all TICKET's PRs are, In Process -> To Test."
+  (sqlite-execute (factory--db) "UPDATE prs SET merged_at = ? WHERE ticket = ? AND url = ?" (list at ticket url))
+  ;; ponytail: a PR closed without merging holds the ticket back; drop its row by hand.
+  (when (zerop (caar (sqlite-select (factory--db) "SELECT count(*) FROM prs WHERE ticket = ? AND merged_at IS NULL"
+                                    (list ticket))))
+    (let ((path (factory-triage--record-path ticket)))
+      (when (equal (alist-get factory-triage--state-field (factory-triage--fields path)) "In Process")
+        (factory-triage--request "PATCH" path nil `((fields (,factory-triage--state-field . "To Test"))))
+        (message "factory: %s merged; To Test in Airtable" ticket)))))
+
+(defun factory-triage--check-merges ()
+  "Ask gh, in the background, which recorded PRs were merged."
+  (when (executable-find "gh")
+    (pcase-dolist (`(,ticket ,url) (sqlite-select (factory--db) "SELECT ticket, url FROM prs WHERE merged_at IS NULL"))
+      (make-process
+       :name "factory-gh" :buffer (generate-new-buffer " *factory-gh*") :stderr " *factory-gh-stderr*"
+       :command (list "gh" "pr" "view" url "--json" "mergedAt" "-q" ".mergedAt")
+       :sentinel (lambda (proc _)
+                   (unless (process-live-p proc)
+                     (let ((at (with-current-buffer (process-buffer proc) (string-trim (buffer-string)))))
+                       (kill-buffer (process-buffer proc))
+                       (when (and (zerop (process-exit-status proc)) (not (string-empty-p at)))
+                         (with-demoted-errors "factory: Airtable: %S"
+                           (factory-triage--merged ticket url at))))))))))
+
+(defun factory-triage--claim-quietly (ticket)
+  (with-demoted-errors "factory: Airtable: %S" (factory-triage-claim ticket)))
+
+(defun factory-triage--post-prs-quietly (ticket)
+  (with-demoted-errors "factory: Airtable: %S" (factory-triage--post-prs ticket)))
+
+(add-hook 'factory-work-started-functions #'factory-triage--claim-quietly)
+(add-hook 'factory-state-recorded-functions #'factory-triage--post-prs-quietly)
 
 ;;;; Step 1: grading
 
@@ -453,6 +559,7 @@ workspaces table is current even when no inbox or thread is open."
 (defun factory-triage--render ()
   "Draw the table from the database, keeping sort order, marks and point."
   (factory-triage--sync-agents)
+  (factory-triage--check-merges)
   (let* ((inhibit-read-only t)
          (sort-by (and factory-triage--table (vtable-sort-by factory-triage--table)))
          (id (plist-get (vtable-current-object) :id))
@@ -653,6 +760,7 @@ Regrades already graded ones; the reasons show on r."
   "d" #'factory-triage-review-draft
   "s" #'factory-triage-start-agent
   "w" #'factory-triage-workspace
+  "c" #'factory-triage-claim
   "O" #'factory-triage-open-pr
   "o" #'factory-triage-browse
   "m" #'factory-triage-mark
@@ -721,6 +829,7 @@ S sorts by the column at point; column names stay in the header line.
     ("d" "Review drafted brief" factory-triage-review-draft)
     ("s" "Sessions: work / research" factory-triage-start-agent)
     ("w" "Its workspace (majutsu)" factory-triage-workspace)
+    ("c" "Claim in Airtable (owner, In Process)" factory-triage-claim)
     ("O" "Its pull request" factory-triage-open-pr)
     ("o" "Open in Airtable" factory-triage-browse)]
    ["Funnel"

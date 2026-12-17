@@ -20,7 +20,8 @@
           (factory--db-conn nil)
           (factory-triage--tables-on nil)
           (factory-root (file-name-as-directory (expand-file-name "root" home)))
-          )
+          (factory-state-recorded-functions nil)
+          (factory-work-started-functions nil))
      (unwind-protect (progn ,@body)
        (when (cdr factory--db-conn) (sqlite-close (cdr factory--db-conn)))
        (delete-directory home t))))
@@ -362,5 +363,63 @@
         (should (equal on-row (key-binding " "))))
       (factory-triage--goto-ticket "T1")
       (should (eq (key-binding "j") 'evil-next-visual-line)))))
+
+;;;; Airtable updates
+
+(defmacro factory-triage-test--with-airtable (fields &rest body)
+  "Run BODY with T1 stored and Airtable faked: GETs answer FIELDS,
+every call is pushed onto `calls' as (METHOD PATH BODY)."
+  (declare (indent 1))
+  `(factory-triage-test--with-db
+     (factory-triage--merge (list (factory-triage-test--record "T1" "Crash" "boom")))
+     (let ((calls nil) (factory-triage--me nil))
+       (cl-letf (((symbol-function 'factory-triage--request)
+                  (lambda (method path &optional _params body)
+                    (push (list method path body) calls)
+                    (cond ((equal path "meta/whoami") '((id . "usrMe")))
+                          ((equal method "GET") `((fields . ,,fields)))))))
+         ,@body))))
+
+(defun factory-triage-test--patches (calls)
+  (mapcar (lambda (c) (alist-get 'fields (nth 2 c)))
+          (seq-filter (lambda (c) (equal (car c) "PATCH")) calls)))
+
+(ert-deftest factory-triage-test-claim-fills-gaps-only ()
+  (factory-triage-test--with-airtable '((fldK4bvhlliaw70lo . "Pending"))
+    (factory-triage-claim "T1")
+    (should (equal (factory-triage-test--patches calls)
+                   '(((fldK4bvhlliaw70lo . "In Process") (fldmpQDTC9zALnfQP (id . "usrMe"))))))
+    (should (string-suffix-p "/recT1" (nth 1 (car calls)))))
+  (factory-triage-test--with-airtable '((fldK4bvhlliaw70lo . "Goals")
+                                        (fldmpQDTC9zALnfQP (id . "usrMe") (name . "Daniel")))
+    (factory-triage-claim "T1")
+    (should-not (factory-triage-test--patches calls))))
+
+(ert-deftest factory-triage-test-claim-leaves-someone-elses-ticket ()
+  (factory-triage-test--with-airtable '((fldmpQDTC9zALnfQP (id . "usrOther") (name . "Todd")))
+    (factory-triage-claim "T1")
+    (should-not (factory-triage-test--patches calls))))
+
+(ert-deftest factory-triage-test-pr-commented-once ()
+  (factory-triage-test--with-airtable nil
+    (factory--record-state "T1" '(("PR" . "https://github.com/homeroom/api/pull/5")))
+    (factory-triage--post-prs "T1")
+    (factory-triage--post-prs "T1")
+    (let ((posts (seq-filter (lambda (c) (equal (car c) "POST")) calls)))
+      (should (equal (mapcar (lambda (c) (alist-get 'text (nth 2 c))) posts)
+                     '("PR: https://github.com/homeroom/api/pull/5")))
+      (should (string-suffix-p "/recT1/comments" (nth 1 (car posts)))))))
+
+(ert-deftest factory-triage-test-to-test-after-every-pr-merged ()
+  (factory-triage-test--with-airtable '((fldK4bvhlliaw70lo . "In Process"))
+    (factory--record-state "T1" '(("PR" . "https://github.com/homeroom/api/pull/5 https://github.com/homeroom/frontend/pull/6")))
+    (factory-triage--merged "T1" "https://github.com/homeroom/api/pull/5" "2026-12-17T10:00:00Z")
+    (should-not (factory-triage-test--patches calls))
+    (factory-triage--merged "T1" "https://github.com/homeroom/frontend/pull/6" "2026-12-17T11:00:00Z")
+    (should (equal (factory-triage-test--patches calls) '(((fldK4bvhlliaw70lo . "To Test"))))))
+  (factory-triage-test--with-airtable '((fldK4bvhlliaw70lo . "Verified"))
+    (factory--record-state "T1" '(("PR" . "https://github.com/homeroom/api/pull/5")))
+    (factory-triage--merged "T1" "https://github.com/homeroom/api/pull/5" "2026-12-17T10:00:00Z")
+    (should-not (factory-triage-test--patches calls))))
 
 ;;; factory-triage-tests.el ends here
