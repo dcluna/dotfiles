@@ -265,7 +265,9 @@ ID is nil when the subtree has no valid :ID:."
   first_seen TEXT, last_seen TEXT, PRIMARY KEY (ticket, url))"
     ;; Columns added later, for databases made before them.
     "ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'ticket'"
-    "ALTER TABLE workspaces ADD COLUMN pr TEXT")
+    "ALTER TABLE workspaces ADD COLUMN pr TEXT"
+    "ALTER TABLE prs ADD COLUMN commented_at TEXT"
+    "ALTER TABLE prs ADD COLUMN merged_at TEXT")
   "Sessions are what `factory-start-agent' resumes; workspaces mirror each
 agent's * State.")
 
@@ -292,6 +294,9 @@ agent's * State.")
         (run-hook-with-args 'factory-db-open-functions db)))
     (cdr factory--db-conn)))
 
+(defvar factory-state-recorded-functions nil
+  "Called with a ticket ID after its agent's * State is in the database.")
+
 (defun factory--record-state (ticket state)
   "Keep TICKET's workspace, bookmark, stack and PR from its agent's * State.
 `updated_at' moves only when one of them changes."
@@ -314,7 +319,8 @@ WHERE workspace IS NOT excluded.workspace OR bookmark IS NOT excluded.bookmark
          "INSERT INTO prs (ticket, url, repo, number, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (ticket, url) DO UPDATE SET last_seen = excluded.last_seen"
          (list ticket (nth 0 pr) (nth 1 pr) (nth 2 pr)
-               (format-time-string "%FT%T%z") (format-time-string "%FT%T%z")))))))
+               (format-time-string "%FT%T%z") (format-time-string "%FT%T%z"))))
+      (run-hook-with-args 'factory-state-recorded-functions ticket))))
 
 (defun factory--pr-urls (text)
   "Pull request URLs in TEXT (an agent's :PR:), as (URL REPO NUMBER).
@@ -806,6 +812,9 @@ else the brief's #+SESSION_BUFFER:."
 (defvar factory-research-started-functions nil
   "Called with the ticket IDs whenever `factory-start-research' starts.")
 
+(defvar factory-work-started-functions nil
+  "Called with the ticket ID whenever a new work session starts.")
+
 (defun factory--live-buffer (session)
   "SESSION's buffer, when it's running."
   (or (when-let* ((name (plist-get session :buffer)) (buf (get-buffer name)))
@@ -844,6 +853,7 @@ else the brief's #+SESSION_BUFFER:."
       (push (factory--session-link session) org-stored-links)
       (push (list (concat "file:" (abbreviate-file-name dir)) (concat ticket " factory")) org-stored-links)
       (when buf (puthash ticket buf factory--sessions))
+      (run-hook-with-args 'factory-work-started-functions ticket)
       (message "factory: started %s; C-c C-l in your Tasks heading inserts its links" (plist-get session :name))
       buf)))
 
