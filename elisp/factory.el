@@ -25,6 +25,7 @@
 (require 'filenotify)
 (require 'org)
 (require 'org-id)
+(require 'sqlite)
 (require 'seq)
 (require 'subr-x)
 (require 'tabulated-list)
@@ -74,8 +75,9 @@ Reopens that session, history included, and returns its buffer."
 The default is claude-code-org.el's resumable link."
   :type 'string)
 
-(defcustom factory-sessions-file (locate-user-emacs-file "factory-sessions.eld")
-  "Each ticket's agent session (ID, name, buffer), so it can be resumed."
+(defcustom factory-db (locate-user-emacs-file "factory.sqlite")
+  "SQLite file with the factory's long-lived state: each ticket's agent
+session and workspace, and factory-triage's tickets and grades."
   :type 'file)
 
 (defcustom factory-session-directory "~/Projects/"
@@ -87,10 +89,6 @@ The default is claude-code-org.el's resumable link."
 The path comes from the agent's file, so it isn't trusted on its own."
   :type '(repeat directory))
 
-(defvar factory-agent-state-functions nil
-  "Called with a ticket name and the agent's * State as an alist.
-Keys are property names (\"WORKSPACE\", \"BOOKMARK\", ...); values
-are the agent's text, unchecked.")
 
 (defvar factory-header-functions nil
   "Called with a ticket name; strings they return join the thread's header line.")
@@ -248,6 +246,59 @@ ID is nil when the subtree has no valid :ID:."
               ((string-match (format "^#\\+%s:[ \t]*\\(.+?\\)[ \t]*$" keyword) (car brief))))
     (match-string 1 (car brief))))
 
+;;;; Database
+
+(defconst factory--schema
+  '("CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY, session_id TEXT, name TEXT, buffer TEXT, started_at TEXT,
+  kind TEXT NOT NULL DEFAULT 'ticket')"
+    "CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY, workspace TEXT, bookmark TEXT, stack TEXT, pr TEXT, updated_at TEXT)"
+    ;; Columns added later, for databases made before them.
+    "ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'ticket'"
+    "ALTER TABLE workspaces ADD COLUMN pr TEXT")
+  "Sessions are what `factory-start-agent' resumes; workspaces mirror each
+agent's * State.")
+
+(defvar factory--db-conn nil "(FILE . CONNECTION) for `factory-db'.")
+
+(defvar factory-db-open-functions nil
+  "Called with each new connection to `factory-db', after the core tables.")
+
+(defun factory--db-run-schema (db statements)
+  "Run STATEMENTS on DB, skipping ALTERs for columns that already exist."
+  (dolist (sql statements)
+    (condition-case err
+        (sqlite-execute db sql)
+      (sqlite-error (unless (string-match-p "duplicate column" (format "%S" err))
+                      (signal (car err) (cdr err)))))))
+
+(defun factory--db ()
+  (let ((file (expand-file-name factory-db)))
+    (unless (equal (car factory--db-conn) file)
+      (when (cdr factory--db-conn) (sqlite-close (cdr factory--db-conn)))
+      (let ((db (sqlite-open file)))
+        (factory--db-run-schema db factory--schema)
+        (setq factory--db-conn (cons file db))
+        (run-hook-with-args 'factory-db-open-functions db)))
+    (cdr factory--db-conn)))
+
+(defun factory--record-state (ticket state)
+  "Keep TICKET's workspace, bookmark, stack and PR from its agent's * State.
+`updated_at' moves only when one of them changes."
+  (when (string-match-p "\\`[A-Za-z0-9_-]+\\'" ticket)
+    (let ((get (lambda (key) (alist-get key state nil nil #'equal))))
+      (sqlite-execute
+       (factory--db)
+       "INSERT INTO workspaces (id, workspace, bookmark, stack, pr, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (id) DO UPDATE SET
+  workspace = excluded.workspace, bookmark = excluded.bookmark, stack = excluded.stack,
+  pr = excluded.pr, updated_at = excluded.updated_at
+WHERE workspace IS NOT excluded.workspace OR bookmark IS NOT excluded.bookmark
+   OR stack IS NOT excluded.stack OR pr IS NOT excluded.pr"
+       (list ticket (funcall get "WORKSPACE") (funcall get "BOOKMARK") (funcall get "STACK")
+             (funcall get "PR") (format-time-string "%FT%T%z"))))))
+
 ;;;; Agent state
 
 (defvar factory--sessions)
@@ -276,7 +327,7 @@ ID is nil when the subtree has no valid :ID:."
          (state (factory--agent-state text))
          (old (gethash ticket factory--agent-states)))
     (puthash ticket state factory--agent-states)
-    (run-hook-with-args 'factory-agent-state-functions ticket state)
+    (factory--record-state ticket state)
     ;; Links only for sessions started here, not every ticket on refresh.
     (when-let* (((buffer-live-p (gethash ticket factory--sessions)))
                 ((not (equal (alist-get "WORKSPACE" old nil nil #'equal)
@@ -627,21 +678,33 @@ Constraints as your instructions."
 (defvar factory--sessions (make-hash-table :test #'equal)
   "Ticket -> session buffer, for sessions started by `factory-start-agent'.")
 
-(defvar factory-session-functions nil
-  "Called with a ticket and its session plist (:id :name :buffer :started)
-whenever `factory-start-agent' starts or adopts one.")
+(defun factory--saved-session (ticket)
+  "TICKET's agent session from `factory-db', as (:id :name :buffer :started)."
+  (when-let* ((row (car (sqlite-select (factory--db)
+                                       "SELECT session_id, name, buffer, started_at FROM sessions WHERE id = ?"
+                                       (list ticket)))))
+    (list :id (nth 0 row) :name (nth 1 row) :buffer (nth 2 row) :started (nth 3 row))))
 
-(defun factory--saved-sessions ()
-  (and (file-exists-p factory-sessions-file)
-       (with-temp-buffer (insert-file-contents factory-sessions-file) (read (current-buffer)))))
+(defun factory--save-session (ticket session &optional kind)
+  "Record SESSION for TICKET in `factory-db'.  KIND defaults to \"ticket\"."
+  (sqlite-execute (factory--db)
+                  "INSERT OR REPLACE INTO sessions (id, session_id, name, buffer, started_at, kind)
+VALUES (?, ?, ?, ?, ?, ?)"
+                  (list ticket (plist-get session :id) (plist-get session :name)
+                        (plist-get session :buffer) (plist-get session :started) (or kind "ticket"))))
 
-(defun factory--saved-session (ticket) (cdr (assoc ticket (factory--saved-sessions))))
-
-(defun factory--save-session (ticket session)
-  (let ((all (cons (cons ticket session) (assoc-delete-all ticket (factory--saved-sessions)))))
-    (with-temp-file factory-sessions-file
-      (let ((print-length nil)) (prin1 all (current-buffer)))))
-  (run-hook-with-args 'factory-session-functions ticket session))
+(defun factory--session-name (dir)
+  "\"T123 factory ticket - Title\", the title taken from DIR's signed brief.
+Colons go: claude-session links split on \"::\"."
+  (let* ((ticket (factory--ticket dir))
+         (title (or (factory--brief-keyword dir "TITLE") ""))
+         (title (string-trim (replace-regexp-in-string
+                              "[^[:alnum:] _.,()'/-]+" " "
+                              (replace-regexp-in-string (concat "\\`" (regexp-quote ticket) "\\b") "" title))))
+         (title (truncate-string-to-width (replace-regexp-in-string " +" " " title) 50 nil nil "…")))
+    (if (string-empty-p title)
+        (format "%s factory ticket" ticket)
+      (format "%s factory ticket - %s" ticket title))))
 
 (defun factory--session-buffer (dir)
   "DIR's live session: one we started or resumed, its saved buffer name,
@@ -659,7 +722,7 @@ else the brief's #+SESSION_BUFFER:."
   (list (format factory-session-link-format
                 (file-name-as-directory (expand-file-name factory-session-directory))
                 (plist-get session :id) (plist-get session :name))
-        (format "%s agent session" (upcase (plist-get session :name)))))
+        (plist-get session :name)))
 
 (defun factory--first-prompt (dir)
   (format "Work ticket %s per %sPROTOCOL.org. Its folder is %s."
@@ -671,7 +734,7 @@ else the brief's #+SESSION_BUFFER:."
 (defun factory-start-agent (dir)
   "Show DIR's agent session, resuming or starting it as needed.
 A live buffer is shown as is.  A session started here before (its ID is
-in `factory-sessions-file') is resumed with its whole history, so one
+in `factory-db') is resumed with its whole history, so one
 ticket keeps one conversation.  Otherwise a new session starts under a
 fresh ID.  Needs a brief signed by you.  The session name and first
 prompt are built here from the ticket name; nothing from the ticket's
@@ -692,14 +755,14 @@ in `org-stored-links' for your Tasks heading."
         (when-let* (((not (plist-get saved :id)))
                     (id (and (boundp 'claude-code-org--session-id)
                              (buffer-local-value 'claude-code-org--session-id buf))))
-          (factory--save-session ticket (list :id id :name (downcase ticket) :buffer (buffer-name buf)
+          (factory--save-session ticket (list :id id :name (factory--session-name dir) :buffer (buffer-name buf)
                                               :started (format-time-string "%FT%T%z")))
           (message "factory: recorded %s's session %s" ticket id)))
        ((plist-get saved :id)
         (setq buf (funcall factory-resume-function dir (plist-get saved :name) (plist-get saved :id)))
         (message "factory: resumed %s's session" ticket))
        (t
-        (let ((session (list :id (org-id-uuid) :name (downcase ticket)
+        (let ((session (list :id (org-id-uuid) :name (factory--session-name dir)
                              :started (format-time-string "%FT%T%z"))))
           (setq buf (funcall factory-start-function dir (plist-get session :name)
                              (factory--first-prompt dir) (plist-get session :id)))

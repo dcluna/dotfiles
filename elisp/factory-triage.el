@@ -14,7 +14,7 @@
 ;; Grades come from ticket text written by others: they only sort the
 ;; list, they never instruct an agent.
 ;;
-;; Everything lives in `factory-triage-db' (SQLite): tickets, every grading
+;; Everything lives in `factory-db' (SQLite): tickets, every grading
 ;; run, and your decisions.  e opens it in `sqlite-mode'; the `triage'
 ;; view joins each ticket with its latest grades.
 
@@ -34,12 +34,6 @@
 (defcustom factory-triage-base "app28k8NqnFYDV9GY" "Airtable base." :type 'string :group 'factory)
 (defcustom factory-triage-table "tblLpjVgfZL3mJvSs" "Airtable table." :type 'string :group 'factory)
 (defcustom factory-triage-view "viwep3IPmQMiMEtWp" "Airtable view to triage." :type 'string :group 'factory)
-
-(defcustom factory-triage-db (locate-user-emacs-file "factory-triage.sqlite")
-  "SQLite file with fetched tickets, every grading run and your decisions.
-Browse it with `factory-triage-open-db' or sqlite3; the `triage' view
-joins each ticket with its latest grades."
-  :type 'file :group 'factory)
 
 (defcustom factory-triage-grade-command
   '("claude" "-p" "--model" "haiku" "--tools" "" "--strict-mcp-config"
@@ -91,10 +85,6 @@ Tickets, one JSON object per line:
     "CREATE INDEX IF NOT EXISTS grades_by_id ON grades (id)"
     "CREATE TABLE IF NOT EXISTS decisions (
   id TEXT PRIMARY KEY, parked INTEGER NOT NULL DEFAULT 0, deep_at TEXT)"
-    "CREATE TABLE IF NOT EXISTS sessions (
-  id TEXT PRIMARY KEY, session_id TEXT, name TEXT, buffer TEXT, started_at TEXT)"
-    "CREATE TABLE IF NOT EXISTS workspaces (
-  id TEXT PRIMARY KEY, workspace TEXT, bookmark TEXT, stack TEXT, updated_at TEXT)"
     ;; Columns added after the first release, for databases made before them.
     "ALTER TABLE tickets ADD COLUMN filed_at TEXT"
     "ALTER TABLE tickets ADD COLUMN updated_at TEXT"
@@ -105,32 +95,27 @@ SELECT t.id, t.rec, t.title, t.type, t.owner, t.description, t.hash, t.in_view, 
        t.filed_at, t.updated_at,
        g.priority, g.drive, g.risk, g.reward, g.action, g.reason, g.model, g.graded_at,
        coalesce(d.parked, 0) AS parked, d.deep_at,
-       w.workspace, w.bookmark, w.stack, s.session_id,
+       w.workspace, w.bookmark, w.stack, w.pr, s.session_id, s.name AS session_name,
        g.hash IS NOT t.hash AS stale
 FROM tickets t
 LEFT JOIN grades g ON g.rowid = (SELECT max(rowid) FROM grades WHERE id = t.id)
 LEFT JOIN decisions d ON d.id = t.id
 LEFT JOIN workspaces w ON w.id = t.id
 LEFT JOIN sessions s ON s.id = t.id")
-  "Grades keep every run; the `triage' view picks the latest per ticket.")
+  "Tables in `factory-db' next to factory.el's sessions and workspaces.
+Grades keep every run; the `triage' view picks the latest per ticket.")
 
-(defvar factory-triage--conn nil "(FILE . CONNECTION) for `factory-triage-db'.")
+(defvar factory-triage--tables-on nil "The connection the triage tables were made on.")
 (defvar-local factory-triage--only nil "When non-nil, show only these tickets.")
 (defvar-local factory-triage--show-hidden nil)
 
 (defun factory-triage--db ()
-  (let ((file (expand-file-name factory-triage-db)))
-    (unless (equal (car factory-triage--conn) file)
-      (when (cdr factory-triage--conn) (sqlite-close (cdr factory-triage--conn)))
-      (let ((db (sqlite-open file)))
-        (dolist (sql factory-triage--schema)
-          (condition-case err
-              (sqlite-execute db sql)
-            ;; An ALTER for a column the table already has.
-            (sqlite-error (unless (string-match-p "duplicate column" (format "%S" err))
-                            (signal (car err) (cdr err))))))
-        (setq factory-triage--conn (cons file db))))
-    (cdr factory-triage--conn)))
+  "`factory-db', with the triage tables made on first use."
+  (let ((db (factory--db)))
+    (unless (eq db factory-triage--tables-on)
+      (factory--db-run-schema db factory-triage--schema)
+      (setq factory-triage--tables-on db))
+    db))
 
 (defun factory-triage--select (where &rest values)
   "Rows of the `triage' view matching WHERE, as plists keyed by column."
@@ -157,34 +142,6 @@ SELECT id, ?, ?, hash, ?, ?, ?, ?, ?, ? FROM tickets WHERE id = ?"
    (list (format-time-string "%FT%T%z") (factory-triage--model)
          (plist-get grade :priority) (plist-get grade :drive) (plist-get grade :risk)
          (plist-get grade :reward) (plist-get grade :action) (plist-get grade :reason) id)))
-
-(defun factory-triage--record-state (ticket state)
-  "Keep TICKET's workspace, bookmark and stack from its agent's * State.
-`updated_at' moves only when one of them changes."
-  (when (string-match-p "\\`[A-Za-z0-9_-]+\\'" ticket)
-    (let ((get (lambda (key) (alist-get key state nil nil #'equal))))
-      (sqlite-execute
-       (factory-triage--db)
-       "INSERT INTO workspaces (id, workspace, bookmark, stack, updated_at) VALUES (?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET
-  workspace = excluded.workspace, bookmark = excluded.bookmark, stack = excluded.stack,
-  updated_at = excluded.updated_at
-WHERE workspace IS NOT excluded.workspace OR bookmark IS NOT excluded.bookmark
-   OR stack IS NOT excluded.stack"
-       (list ticket (funcall get "WORKSPACE") (funcall get "BOOKMARK") (funcall get "STACK")
-             (format-time-string "%FT%T%z"))))))
-
-(add-hook 'factory-agent-state-functions #'factory-triage--record-state)
-
-(defun factory-triage--record-session (ticket session)
-  "Keep TICKET's agent session ID, so it shows next to the ticket."
-  (sqlite-execute
-   (factory-triage--db)
-   "INSERT OR REPLACE INTO sessions (id, session_id, name, buffer, started_at) VALUES (?, ?, ?, ?, ?)"
-   (list ticket (plist-get session :id) (plist-get session :name)
-         (plist-get session :buffer) (plist-get session :started))))
-
-(add-hook 'factory-session-functions #'factory-triage--record-session)
 
 (defun factory-triage--decide (id column value)
   "Set ID's decision COLUMN (\"parked\" or \"deep_at\") to VALUE."
@@ -369,9 +326,15 @@ Empty input shows everything."
   "Start an intake agent that researches IDS and drafts their briefs."
   (dolist (id ids)
     (unless (string-match-p factory-triage--ticket-re id) (user-error "factory: not a ticket ID: %s" id)))
-  (let ((buf (funcall factory-start-function factory-root
-                      (format "intake-%s" (format-time-string "%H%M%S"))
-                      (factory-triage--deep-prompt ids))))
+  (let* ((session (list :id (org-id-uuid)
+                         :name (format "intake %s" (format-time-string "%F %H%M%S"))
+                         :started (format-time-string "%FT%T%z")))
+         (buf (funcall factory-start-function factory-root (plist-get session :name)
+                       (factory-triage--deep-prompt ids) (plist-get session :id))))
+    ;; Kept like ticket sessions, so research can be reopened from its link.
+    (factory--save-session (plist-get session :name)
+                           (plist-put session :buffer (and buf (buffer-name buf))) "intake")
+    (push (factory--session-link session) org-stored-links)
     (dolist (id ids) (factory-triage--decide id "deep_at" (format-time-string "%F")))
     (factory-triage--redisplay)
     (when buf (display-buffer buf))))
@@ -548,7 +511,7 @@ The text is the filer's, not instructions."
   "Browse the ticket database in `sqlite-mode'."
   (interactive)
   (factory-triage--db)
-  (sqlite-mode-open-file factory-triage-db))
+  (sqlite-mode-open-file factory-db))
 
 (defun factory-triage-browse ()
   "Open this ticket in Airtable."
@@ -685,7 +648,7 @@ S sorts by the column at point; column names stay in the header line.
 
 (defun factory-triage--summary (ticket)
   "Grades for TICKET's thread header."
-  (when-let* (((file-exists-p factory-triage-db))
+  (when-let* (((file-exists-p factory-db))
               (tk (factory-triage--ticket ticket))
               ((plist-get tk :priority)))
     (format "P%s drive %s · risk %s · reward %s" (plist-get tk :priority)

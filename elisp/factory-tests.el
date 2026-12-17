@@ -122,13 +122,38 @@ Which one?
           (should-not (factory--workspace `(("WORKSPACE" . ,(concat good "../../elsewhere/api/"))))))
       (delete-directory home t))))
 
-(ert-deftest factory-test-agent-state-reaches-hooks ()
-  (let ((factory--agent-states (make-hash-table :test #'equal))
-        (seen nil))
-    (let ((factory-agent-state-functions (list (lambda (ticket state) (push (cons ticket state) seen)))))
-      (factory--note-agent-text "/tmp/factory/T7/" (format factory-test--state "~/x")))
-    (should (equal (caar seen) "T7"))
-    (should (equal (alist-get "BOOKMARK" (cdar seen) nil nil #'equal) "t1-fix"))))
+(defmacro factory-test--with-db (&rest body)
+  (declare (indent 0))
+  `(let* ((db-home (make-temp-file "fdb" t))
+          (factory-db (expand-file-name "factory.sqlite" db-home))
+          (factory--db-conn nil))
+     (unwind-protect (progn ,@body)
+       (when (cdr factory--db-conn) (sqlite-close (cdr factory--db-conn)))
+       (delete-directory db-home t))))
+
+(ert-deftest factory-test-agent-state-lands-in-db ()
+  (factory-test--with-db
+    (let ((factory--agent-states (make-hash-table :test #'equal)))
+      (factory--note-agent-text "/tmp/factory/T7/" (format factory-test--state "~/x"))
+      (should (equal (sqlite-select (factory--db) "SELECT id, workspace, bookmark FROM workspaces")
+                     '(("T7" "~/x" "t1-fix"))))
+      ;; Unchanged state keeps the time; a change moves it.
+      (sqlite-execute (factory--db) "UPDATE workspaces SET updated_at = 'then'")
+      (factory--record-state "T7" '(("WORKSPACE" . "~/x") ("BOOKMARK" . "t1-fix")))
+      (should (equal (caar (sqlite-select (factory--db) "SELECT updated_at FROM workspaces")) "then"))
+      (factory--record-state "T7" '(("WORKSPACE" . "~/x") ("BOOKMARK" . "t1-fix") ("PR" . "#5201")))
+      (should (equal (sqlite-select (factory--db) "SELECT pr FROM workspaces") '(("#5201"))))
+      ;; Junk ticket names are ignored.
+      (factory--record-state "T7; DROP" '(("WORKSPACE" . "x")))
+      (should (= 1 (caar (sqlite-select (factory--db) "SELECT count(*) FROM workspaces")))))))
+
+(ert-deftest factory-test-session-name-from-signed-title ()
+  (cl-letf (((symbol-function 'factory--brief-keyword)
+             (lambda (_dir _kw) "T11418 GQ2: union order::breaks *sometimes*")))
+    (should (equal (factory--session-name "/x/T11418/")
+                   "T11418 factory ticket - GQ2 union order breaks sometimes")))
+  (cl-letf (((symbol-function 'factory--brief-keyword) (lambda (&rest _) nil)))
+    (should (equal (factory--session-name "/x/T9/") "T9 factory ticket"))))
 
 ;;;; GPG, in a throwaway keyring
 
@@ -214,7 +239,8 @@ CALLS collects (start NAME PROMPT ID) and (resume NAME ID)."
             (brief (expand-file-name "brief.org.gpg" dir))
             (calls nil)
             (factory--sessions (make-hash-table :test #'equal))
-            (factory-sessions-file (expand-file-name "sessions.eld" home))
+            (factory-db (expand-file-name "factory.sqlite" home))
+            (factory--db-conn nil)
             (org-stored-links nil)
             (factory-start-function (lambda (_d name prompt id)
                                       (push (list 'start name prompt id) calls)
@@ -224,6 +250,7 @@ CALLS collects (start NAME PROMPT ID) and (resume NAME ID)."
                                        (get-buffer-create "*fake agent*"))))
        (make-directory dir t)
        (unwind-protect (progn ,@body)
+         (when (cdr factory--db-conn) (sqlite-close (cdr factory--db-conn)))
          (when (get-buffer "*fake agent*") (kill-buffer "*fake agent*"))))))
 
 (ert-deftest factory-test-start-agent-needs-signed-brief-and-starts-once ()
@@ -236,11 +263,11 @@ CALLS collects (start NAME PROMPT ID) and (resume NAME ID)."
       (factory-start-agent dir))
     (should (= (length calls) 1))
     (pcase-let ((`(start ,name ,prompt ,id) (car calls)))
-      (should (equal name "t2"))
+      (should (equal name "T2 factory ticket"))
       (should (equal prompt (factory--first-prompt dir)))
       (should (string-match-p "\\`[0-9a-f-]\\{36\\}\\'" id))
       ;; The Tasks link resumes that exact session.
-      (should (assoc (format "claude-session:%s::%s::t2"
+      (should (assoc (format "claude-session:%s::%s::T2 factory ticket"
                              (file-name-as-directory (expand-file-name factory-session-directory)) id)
                      org-stored-links)))
     (should (eq (factory--session-buffer dir) (get-buffer "*fake agent*")))
@@ -255,7 +282,7 @@ CALLS collects (start NAME PROMPT ID) and (resume NAME ID)."
       (kill-buffer "*fake agent*")
       (clrhash factory--sessions)
       (save-window-excursion (factory-start-agent dir))
-      (should (equal (car calls) (list 'resume "t2" id)))
+      (should (equal (car calls) (list 'resume "T2 factory ticket" id)))
       (should (= 1 (seq-count (lambda (c) (eq (car c) 'start)) calls))))))
 
 (ert-deftest factory-test-start-agent-adopts-a-running-session ()

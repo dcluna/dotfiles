@@ -16,11 +16,13 @@
 (defmacro factory-triage-test--with-db (&rest body)
   (declare (indent 0))
   `(let* ((home (make-temp-file "ft" t))
-          (factory-triage-db (expand-file-name "triage.sqlite" home))
+          (factory-db (expand-file-name "factory.sqlite" home))
+          (factory--db-conn nil)
+          (factory-triage--tables-on nil)
           (factory-root (file-name-as-directory (expand-file-name "root" home)))
-          (factory-triage--conn nil))
+          )
      (unwind-protect (progn ,@body)
-       (when (cdr factory-triage--conn) (sqlite-close (cdr factory-triage--conn)))
+       (when (cdr factory--db-conn) (sqlite-close (cdr factory--db-conn)))
        (delete-directory home t))))
 
 (defconst factory-triage-test--grade
@@ -109,11 +111,12 @@
   (factory-triage-test--with-db
     (factory-triage--merge (list (factory-triage-test--record "T1" "A" "")) t)
     (let (started)
-      (let ((factory-start-function (lambda (_dir name prompt) (setq started (list name prompt)) nil)))
+      (let ((factory-start-function (lambda (_dir name prompt &optional _id) (setq started (list name prompt)) nil)))
         (should-error (factory-triage-deep '("T1" "T2; rm -rf ~")) :type 'user-error)
         (should-not started)
         (factory-triage-deep '("T1" "T2")))
-      (should (string-prefix-p "intake-" (car started)))
+      (should (string-prefix-p "intake " (car started)))
+      (should (equal (sqlite-select (factory-triage--db) "SELECT kind FROM sessions") '(("intake"))))
       (should (equal (cadr started) (factory-triage--deep-prompt '("T1" "T2"))))
       (should (factory-triage--get "T1" :deep_at)))))
 
@@ -147,7 +150,7 @@
 
 (ert-deftest factory-triage-test-old-database-gets-date-columns ()
   (factory-triage-test--with-db
-    (let ((db (sqlite-open factory-triage-db)))
+    (let ((db (sqlite-open factory-db)))
       (sqlite-execute db "CREATE TABLE tickets (id TEXT PRIMARY KEY, rec TEXT, title TEXT, type TEXT,
  owner TEXT, description TEXT, hash TEXT, in_view INTEGER NOT NULL DEFAULT 0, fetched_at TEXT)")
       (sqlite-execute db "INSERT INTO tickets (id, title) VALUES ('T9', 'old')")
@@ -159,7 +162,8 @@
     (should (equal (factory-triage--get "T1" :updated_at) "2026-12-01T10:00:00.000Z"))
     (should (equal (factory-triage--get "T9" :title) "old"))
     ;; Opening it again doesn't trip over the columns it now has.
-    (setq factory-triage--conn nil)
+    (sqlite-close (cdr factory--db-conn))
+    (setq factory--db-conn nil)
     (should (factory-triage--ticket "T1"))))
 
 (ert-deftest factory-triage-test-default-order-and-level-sort ()
@@ -197,26 +201,14 @@
       (factory-triage--render)
       (should (equal (factory-triage--id) "T2")))))
 
-(ert-deftest factory-triage-test-workspaces-recorded-from-agent-state ()
+(ert-deftest factory-triage-test-view-shows-workspace-and-session ()
   (factory-triage-test--with-db
     (factory-triage--merge (list (factory-triage-test--record "T1" "A" "")) t)
-    (run-hook-with-args 'factory-agent-state-functions "T1"
-                        '(("WORKSPACE" . "~/Projects/api_t1") ("BOOKMARK" . "t1-fix")))
+    (factory--record-state "T1" '(("WORKSPACE" . "~/Projects/api_t1") ("BOOKMARK" . "t1-fix")))
+    (factory--save-session "T1" '(:id "abc" :name "T1 factory ticket - A" :buffer "*claude:t1*"))
     (should (equal (factory-triage--get "T1" :workspace) "~/Projects/api_t1"))
     (should (equal (factory-triage--get "T1" :bookmark) "t1-fix"))
-    (let ((stamp (caar (sqlite-select (factory-triage--db) "SELECT updated_at FROM workspaces"))))
-      ;; Unchanged state keeps the time; a change moves it.
-      (sqlite-execute (factory-triage--db) "UPDATE workspaces SET updated_at = 'then'")
-      (run-hook-with-args 'factory-agent-state-functions "T1"
-                          '(("WORKSPACE" . "~/Projects/api_t1") ("BOOKMARK" . "t1-fix")))
-      (should (equal (caar (sqlite-select (factory-triage--db) "SELECT updated_at FROM workspaces")) "then"))
-      (run-hook-with-args 'factory-agent-state-functions "T1"
-                          '(("WORKSPACE" . "~/Projects/api_t1") ("BOOKMARK" . "t1-fix-2")))
-      (should-not (equal (caar (sqlite-select (factory-triage--db) "SELECT updated_at FROM workspaces")) "then"))
-      (should stamp))
-    ;; Junk ticket names are ignored.
-    (run-hook-with-args 'factory-agent-state-functions "T1; DROP" '(("WORKSPACE" . "x")))
-    (should (= 1 (caar (sqlite-select (factory-triage--db) "SELECT count(*) FROM workspaces"))))))
+    (should (equal (factory-triage--get "T1" :session_id) "abc"))))
 
 (ert-deftest factory-triage-test-rows-keep-space-and-mode-keys ()
   (factory-triage-test--with-db
@@ -230,12 +222,6 @@
         (should-not (lookup-key row-map " "))
         (should (eq (key-binding "t") 'factory-triage-tickets))
         (should (eq (key-binding "S") 'vtable-sort-by-current-column))))))
-
-(ert-deftest factory-triage-test-sessions-recorded ()
-  (factory-triage-test--with-db
-    (factory-triage--merge (list (factory-triage-test--record "T1" "A" "")) t)
-    (run-hook-with-args 'factory-session-functions "T1" '(:id "abc" :name "t1" :buffer "*claude:t1*"))
-    (should (equal (factory-triage--get "T1" :session_id) "abc"))))
 
 (ert-deftest factory-triage-test-render-reads-changed-agent-files ()
   (factory-triage-test--with-db
