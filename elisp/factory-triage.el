@@ -469,11 +469,13 @@ Empty input shows everything."
 ;;;; Step 2: deep triage by an agent
 
 (defun factory-triage-deep (ids)
-  "Start a research session that drafts the briefs of IDS."
+  "Start one research session per ticket in IDS, each drafting its brief."
   (dolist (id ids)
     (unless (string-match-p factory-triage--ticket-re id) (user-error "factory: not a ticket ID: %s" id)))
-  (when-let* ((buf (factory-start-research ids)))
-    (display-buffer buf)))
+  (let ((bufs (delq nil (mapcar (lambda (id) (factory-start-research (list id))) ids))))
+    (when bufs (display-buffer (car bufs)))
+    (when (cdr bufs)
+      (message "factory: started %d research sessions; s on a ticket opens its own" (length bufs)))))
 
 (defun factory-triage--researching (ids)
   (dolist (id ids) (factory-triage--decide id "deep_at" (format-time-string "%F")))

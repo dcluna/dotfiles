@@ -112,13 +112,17 @@
   (factory-triage-test--with-db
     (factory-triage--merge (list (factory-triage-test--record "T1" "A" "")) t)
     (let (started)
-      (let ((factory-start-function (lambda (_dir name prompt &optional _id) (setq started (list name prompt)) nil)))
+      (let ((factory-start-function (lambda (_dir name prompt &optional _id) (push (list name prompt) started) nil)))
         (should-error (factory-triage-deep '("T1" "T2; rm -rf ~")) :type 'user-error)
         (should-not started)
         (factory-triage-deep '("T1" "T2")))
-      (should (string-prefix-p "research T1 T2 " (car started)))
-      (should (equal (sqlite-select (factory-triage--db) "SELECT kind FROM sessions") '(("intake"))))
-      (should (equal (cadr started) (factory--research-prompt '("T1" "T2"))))
+      ;; One agent per ticket.
+      (setq started (nreverse started))
+      (should (equal (mapcar (lambda (s) (car (split-string (car s) " 2"))) started) '("research T1" "research T2")))
+      (should (equal (mapcar #'cadr started)
+                     (list (factory--research-prompt '("T1")) (factory--research-prompt '("T2")))))
+      (should (equal (sqlite-select (factory-triage--db) "SELECT ticket FROM session_tickets ORDER BY ticket")
+                     '(("T1") ("T2"))))
       (should (factory-triage--get "T1" :deep_at)))))
 
 (ert-deftest factory-triage-test-grade-takes-marked-or-current ()
