@@ -61,6 +61,10 @@ ast-grep run --pattern '<$TAG style={{$$$STYLES}} $$$REST>' --lang tsx path/to/s
 - Write commit messages that explain **why**, not just what changed.
 - Never combine unrelated changes in a single commit just because they happened in the same session.
 
+## Keep diffs small
+
+Before you report a PR, branch or stack change as ready, or before you push, use the `small-diff` skill. Do not move, extract, rename, reorder or reword code that the task does not need. Do not remove a check, constant or API field without a reason that you write in the PR.
+
 ## Presenting options
 
 Whenever you give me options to choose from (approaches, fixes, designs), give each one:
