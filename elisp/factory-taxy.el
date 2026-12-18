@@ -25,14 +25,18 @@
 the ticket's \"Agent\" line turns into a warning."
   :type 'number :group 'factory)
 
+(defconst factory-taxy--triage-columns
+  '("Ticket" "Filed" "Updated" "Pri" "Drive" "Risk" "Reward" "Says" "Status" "State" "PR" "Art" "Bookmark" "Title")
+  "Every column of the triage table, for stages still being triaged.")
+
 (defconst factory-taxy--stages
-  '((working :name "In progress" :group factory-taxy--state
+  `((working :name "In progress" :group factory-taxy--state
              :columns ("Ticket" "Status" "State" "PR" "Art" "Bookmark" "Session" "Title"))
     (brief :name "Brief drafted / researching" :group factory-triage--status
-           :columns ("Ticket" "Status" "Pri" "State" "Updated" "Title"))
+           :columns ,factory-taxy--triage-columns)
     (graded :name "Graded, worth doing" :group factory-taxy--priority
             :columns ("Ticket" "Pri" "Drive" "Risk" "Reward" "Says" "State" "Title"))
-    (ungraded :name "Ungraded" :columns ("Ticket" "Filed" "Updated" "Title"))
+    (ungraded :name "Ungraded" :columns ,factory-taxy--triage-columns)
     (hidden :name "Parked / suggested park or close" :group factory-taxy--hidden-why
             :columns ("Ticket" "Pri" "Says" "Updated" "Title")))
   "Top-level groups in display order, each with its sub-grouping and columns.")

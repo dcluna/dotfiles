@@ -49,6 +49,15 @@
       (should (string-match-p "T1 +2 +high" (thing-at-point 'line)))
       (factory-triage--goto-ticket "T2")
       (should (string-match-p (concat "T2 +" (factory-triage--time "2026-01-01T00:00:00.000Z")) (thing-at-point 'line)))
+      ;; Ungraded rows keep every triage column, header included.
+      (should (string-match-p (concat "T2 +" (regexp-quote (factory-triage--time "2026-01-01T00:00:00.000Z"))
+                                      " +\\? +\\? +\\? +\\? +ungraded")
+                              (thing-at-point 'line)))
+      (save-excursion
+        (re-search-backward "^Ungraded")
+        (forward-line 1)
+        (should (string-match-p "Ticket +Filed +Updated +Pri +Drive +Risk +Reward +Says +Status +State +PR +Art +Bookmark +Title"
+                                (thing-at-point 'line))))
       (factory-taxy-mark)
       (factory-triage--goto-ticket "T2")
       (should (string-prefix-p "D" (thing-at-point 'line)))
