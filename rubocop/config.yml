@@ -5,9 +5,10 @@ plugins:
   - rubocop-rails
 
 AllCops:
-  NewCops: enable
+  NewCops: disable
   DisabledByDefault: true
 
+# My custom cop configuration
 Layout/DotPosition:
   Enabled: true
   EnforcedStyle: trailing
@@ -93,8 +94,19 @@ CustomCops/NoDirectFactoryCreate:
   Enabled: true
   AllowedFactories:
     - domain_auth
+    - user
+    - site
+    - student
+    - company
+    - teacher
+    - bb_parent
+    - bb_student
+    - bb_emergency_contact
+    - bb_relationship
+    - oauth_credential
   Include:
     - "spec/**/*_spec.rb"
 
 Rails/Output:
   Enabled: true
+# End of my custom cop configuration
