@@ -500,4 +500,18 @@ every call is pushed onto `calls' as (METHOD PATH BODY)."
       (should (equal (mapcar (lambda (tk) (plist-get tk :id)) (factory-triage--select "WHERE in_view ORDER BY id"))
                      '("T1" "T2" "T3"))))))
 
+(ert-deftest factory-triage-test-times-sort-within-a-day ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T1" "Morning" "" "2026-12-18T12:00:00.000Z")
+                                 (factory-triage-test--record "T2" "Evening" "" "2026-12-18T21:41:47.000Z"))
+                           t)
+    (let ((col (nth 2 (factory-triage--columns))))
+      (should (equal (plist-get col :name) "Filed"))
+      (should (string-lessp (funcall (plist-get col :getter) (factory-triage--ticket "T1") nil)
+                            (funcall (plist-get col :getter) (factory-triage--ticket "T2") nil)))
+      (let ((process-environment (cons "TZ=UTC" process-environment)))
+        (set-time-zone-rule "UTC")
+        (should (equal (funcall (plist-get col :formatter) "2026-12-18T21:41:47.000Z") "26-12-18 21:41"))
+        (set-time-zone-rule nil)))))
+
 ;;; factory-triage-tests.el ends here

@@ -529,6 +529,9 @@ untriaged view but its work goes on.")
 
 (defun factory-triage--date (iso) (if iso (substring iso 0 10) ""))
 
+(defun factory-triage--time (iso)
+  (if (string-empty-p iso) "" (format-time-string "%y-%m-%d %H:%M" (date-to-time iso))))
+
 (defun factory-triage--rank (level)
   "Sort key for a drive/risk/reward LEVEL: high first, ungraded last."
   (or (seq-position '("high" "medium" "low") level) 3))
@@ -564,10 +567,13 @@ extra room is for the sort arrow next to the label."
               :getter (lambda (tk _) (if (member (plist-get tk :id) factory-triage--marks) "D" "")))
         (list :name "Ticket" :width (factory-triage--fit "Ticket" '("T00000"))
               :getter (lambda (tk _) (plist-get tk :id)))
-        (list :name "Filed" :width (factory-triage--fit "Filed" '("2026-12-31"))
-              :getter (lambda (tk _) (factory-triage--date (plist-get tk :filed_at))))
-        (list :name "Updated" :width (factory-triage--fit "Updated" '("2026-12-31"))
-              :getter (lambda (tk _) (factory-triage--date (plist-get tk :updated_at))))
+        ;; Sorted by Airtable's UTC timestamp, shown in local time.
+        (list :name "Filed" :width (factory-triage--fit "Filed" '("26-12-31 23:59"))
+              :getter (lambda (tk _) (or (plist-get tk :filed_at) ""))
+              :formatter #'factory-triage--time)
+        (list :name "Updated" :width (factory-triage--fit "Updated" '("26-12-31 23:59"))
+              :getter (lambda (tk _) (or (plist-get tk :updated_at) ""))
+              :formatter #'factory-triage--time)
         (list :name "Pri" :align 'right :width (factory-triage--fit "Pri" '("?"))
               :getter (lambda (tk _) (or (plist-get tk :priority) 9))
               :formatter (lambda (p) (if (eql p 9) "?" (number-to-string p))))
