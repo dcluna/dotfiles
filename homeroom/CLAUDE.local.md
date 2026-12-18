@@ -148,13 +148,19 @@ psql service=follower
 
 This is a read-only DB that mirrors the data currently in production. You should use that to get the most up-to-date information about the data in the system.
 
+## Test credit cards
+
+Whenever you need a fictitious credit card to pay in the app (a test plan, a browser check, a checkout in the local app), use one of the Stripe test card numbers from https://docs.stripe.com/testing. `4242 4242 4242 4242` accepts any payment, as long as its expiry date is in the future. Any CVC and ZIP work.
+
+Never pay with a card already saved in the dump; always use a Stripe test card.
+
 ## Writing specs
 
 Spec files should avoid mutating state manually (via update!, update_columns or similar), all state modifications should go through GraphQL. If that is not possible, warn the user and provide options, including options that avoid these direct state modifications.
 
 ## Mutation testing (Mutineer)
 
-Mutation testing is expensive (minutes to hours per run). Run it once, when the feature is fully built and its specs pass — not after each spec or commit. Then run Mutineer on the source files the feature changed, with the specs that cover them, before you report the work as done. Follow `/Users/danielluna/ghq/github.com/dcluna/dotfiles/homeroom/mutineer.md`.
+Mutation testing is expensive (minutes to hours per run). Run it once, when the feature is fully built and its specs pass — not after each spec or commit. Then run Mutineer on the source files the feature changed, with the specs that cover them, before you report the work as done. Follow `$HOME/ghq/github.com/dcluna/dotfiles/homeroom/mutineer.md`.
 
 Pick the mode by checking whether this checkout has Mutineer in its bundle. Run on the host, from the api root:
 
@@ -392,3 +398,15 @@ to any modeling work.
 I use ghq (https://github.com/x-motemen/ghq) to store local copies of some gems I use and like to reference.
 
 The ghq directory is in /Users/danielluna/ghq/. If you need to inspect any gem's source code, try looking there for source code of any of the gems you want to inspect.
+
+## Org-mode tracking of larger projects
+
+Whenever you work on many worktrees in the same conversation (more than 2), keep track of all of the worktrees you have and the TODO / DONE / IN-PROGRESS states for the work items in that worktree in an Org file under ~/Projects/. There should only be one Org per conversation - that should work even for forked conversations.
+
+The worktrees should include a orgit link to them. An example would be:
+
+```org
+[[orgit:~/Projects/vagrant-devenv/api-cpseason/][~/Projects/vagrant-devenv/api-cpseason/ (magit-status)]]
+```
+
+Main idea is to keep track of all the work done in a certain conversation in the Org-mode file.
