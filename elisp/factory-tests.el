@@ -384,4 +384,33 @@ CALLS collects (start NAME PROMPT ID) and (resume NAME ID)."
         (should (string-prefix-p "work " (plist-get (car children) :description)))
         (should (string-match-p "\\`research .*also: T9" (plist-get (cadr children) :description)))))))
 
+(ert-deftest factory-test-artifacts-need-a-local-file-in-an-allowed-folder ()
+  (factory-test--with-db
+    (let* ((root (file-name-as-directory (expand-file-name "aside" db-home)))
+           (factory-artifact-roots (list root))
+           (video (expand-file-name "run/recording-narrated.mp4" root))
+           (text (format "* State
+:PROPERTIES:
+:END:
+* Artifacts
+- [[file:%s][Narrated run after the fix]] [[https://www.loom.com/share/cf25][Loom]]
+- [[https://www.loom.com/share/abc][Loom only]]
+- [[file:%s][Outside]]
+- [[file:%s/x.png][Shot]] [[https://evil.example/share/x][Loom]]
+- [[file:%s/../../etc/x.png][Escapes]]
+* FYI after
+- [[file:%s/later.png][Not an artifact]]
+" video "/tmp/x.png" root root root)))
+      (let ((skipped (factory--record-artifacts "T7" nil (factory--agent-artifacts text))))
+        (should (equal (length skipped) 4))
+        (should (string-match-p "Loom only" (nth 0 skipped))))
+      (should (equal (factory--ticket-artifacts "T7")
+                     (list (list video "https://www.loom.com/share/cf25" "Narrated run after the fix" "video"
+                                 (nth 4 (car (factory--ticket-artifacts "T7"))))
+                           (list (expand-file-name "x.png" root) nil "Shot" "image"
+                                 (nth 4 (cadr (factory--ticket-artifacts "T7")))))))
+      ;; A later listing without the Loom link keeps it.
+      (factory--record-artifacts "T7" nil (factory--agent-artifacts (format "* Artifacts\n- [[file:%s][Run]]\n" video)))
+      (should (equal (nth 1 (car (factory--ticket-artifacts "T7"))) "https://www.loom.com/share/cf25")))))
+
 ;;; factory-tests.el ends here

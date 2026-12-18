@@ -88,6 +88,11 @@ session and workspace, and factory-triage's tickets and grades."
   "Where agent sessions run, so they pick up that folder's CLAUDE.md and memory."
   :type 'directory)
 
+(defcustom factory-artifact-roots '("~/Movies/aside-tests/")
+  "Folders an agent's screenshots and videos may live in, besides its
+workspace.  Files listed anywhere else are left out."
+  :type '(repeat directory) :group 'factory)
+
 (defcustom factory-workspace-roots '("~/Projects/")
   "Agent workspaces must sit under one of these to be opened.
 The path comes from the agent's file, so it isn't trusted on its own."
@@ -263,6 +268,9 @@ ID is nil when the subtree has no valid :ID:."
     "CREATE TABLE IF NOT EXISTS prs (
   ticket TEXT NOT NULL, url TEXT NOT NULL, repo TEXT, number INTEGER,
   first_seen TEXT, last_seen TEXT, PRIMARY KEY (ticket, url))"
+    "CREATE TABLE IF NOT EXISTS artifacts (
+  ticket TEXT NOT NULL, path TEXT NOT NULL, loom TEXT, label TEXT, kind TEXT,
+  first_seen TEXT, last_seen TEXT, PRIMARY KEY (ticket, path))"
     ;; Columns added later, for databases made before them.
     "ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'ticket'"
     "ALTER TABLE workspaces ADD COLUMN pr TEXT"
@@ -335,6 +343,64 @@ Only github.com PRs owned by `factory-pr-owners'; anything else is dropped."
                           (string-to-number (match-string 3 word)))))
                 (split-string (or text "") "[ ,\t]+" t))))
 
+(defconst factory--artifact-kinds
+  '(("mp4" . "video") ("mov" . "video") ("webm" . "video") ("mkv" . "video")
+    ("png" . "image") ("jpg" . "image") ("jpeg" . "image") ("gif" . "image") ("webp" . "image")))
+
+(defconst factory--loom-re "\\`https://\\(?:www\\.\\)?loom\\.com/share/[A-Za-z0-9]+\\'")
+
+(defun factory--agent-artifacts (text)
+  "Items under TEXT's \"* Artifacts\" heading, as (FILE LOOM LABEL LINE):
+the item's first file: link, its description, and its first Loom link."
+  (with-temp-buffer
+    (insert text)
+    (goto-char (point-min))
+    (let (items)
+      (when (re-search-forward "^\\* Artifacts[ \t]*$" nil t)
+        (let ((end (save-excursion (if (re-search-forward "^\\* " nil t) (match-beginning 0) (point-max)))))
+          (while (re-search-forward "^[ \t]*[-+] \\(.*\\)$" end t)
+            (let ((line (match-string 1)) (start 0) file loom label)
+              (while (string-match "\\[\\[\\([^]]+\\)\\]\\(?:\\[\\([^]]*\\)\\]\\)?\\]" line start)
+                (let ((target (match-string 1 line)) (desc (match-string 2 line)))
+                  (setq start (match-end 0))
+                  (cond ((and (not file) (string-prefix-p "file:" target))
+                         (setq file (substring target 5) label desc))
+                        ((and (not loom) (string-prefix-p "https://" target))
+                         (setq loom target)))))
+              (push (list file loom (or label (and file (file-name-nondirectory file))) line) items)))))
+      (nreverse items))))
+
+(defun factory--record-artifacts (ticket workspace items)
+  "Keep ITEMS (see `factory--agent-artifacts') of TICKET; return the lines
+left out.  Each needs a local screenshot or video under
+`factory-artifact-roots' or WORKSPACE; a Loom link alone isn't enough."
+  (let ((now (format-time-string "%FT%T%z"))
+        (roots (append (mapcar #'expand-file-name factory-artifact-roots) (and workspace (list workspace))))
+        skipped)
+    (pcase-dolist (`(,file ,loom ,label ,line) items)
+      (let* ((path (and file (expand-file-name file)))
+             (kind (and path (cdr (assoc (downcase (or (file-name-extension path) "")) factory--artifact-kinds))))
+             (loom-ok (and loom (string-match-p factory--loom-re loom))))
+        ;; Truenames, so a symlink can't lead outside; the file may be gone already.
+        (cond ((not (and kind (seq-some (lambda (root)
+                                          (string-prefix-p (file-name-as-directory (file-truename root))
+                                                           (file-truename path)))
+                                        roots)))
+               (push line skipped))
+              (t (when (and loom (not loom-ok)) (push (concat "Loom link dropped: " line) skipped))
+                 (sqlite-execute
+                  (factory--db)
+                  "INSERT INTO artifacts (ticket, path, loom, label, kind, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (ticket, path) DO UPDATE SET
+  loom = coalesce(excluded.loom, artifacts.loom), label = excluded.label, last_seen = excluded.last_seen"
+                  (list ticket path (and loom-ok loom) label kind now now))))))
+    (nreverse skipped)))
+
+(defun factory--ticket-artifacts (ticket)
+  "TICKET's artifacts, oldest first, as (PATH LOOM LABEL KIND FIRST-SEEN)."
+  (sqlite-select (factory--db) "SELECT path, loom, label, kind, first_seen FROM artifacts WHERE ticket = ? ORDER BY first_seen, path"
+                 (list ticket)))
+
 (defun factory--ticket-prs (ticket)
   "TICKET's recorded PRs, oldest first, as (URL REPO NUMBER)."
   (sqlite-select (factory--db) "SELECT url, repo, number FROM prs WHERE ticket = ? ORDER BY first_seen, number"
@@ -345,6 +411,9 @@ Only github.com PRs owned by `factory-pr-owners'; anything else is dropped."
 (defvar factory--sessions)
 (defvar factory--agent-states (make-hash-table :test #'equal)
   "Ticket -> last * State seen in its agent.org.gpg.")
+
+(defvar factory--artifact-skips (make-hash-table :test #'equal)
+  "Ticket -> * Artifacts lines its last agent.org.gpg had that were left out.")
 
 (defun factory--agent-state (text)
   "The property drawer of TEXT's \"* State\" heading, as an alist."
@@ -369,6 +438,9 @@ Only github.com PRs owned by `factory-pr-owners'; anything else is dropped."
          (old (gethash ticket factory--agent-states)))
     (puthash ticket state factory--agent-states)
     (factory--record-state ticket state)
+    (when (string-match-p "\\`[A-Za-z0-9_-]+\\'" ticket)
+      (puthash ticket (factory--record-artifacts ticket (factory--workspace state) (factory--agent-artifacts text))
+               factory--artifact-skips))
     ;; Links only for sessions started here, not every ticket on refresh.
     (when-let* (((buffer-live-p (gethash ticket factory--sessions)))
                 ((not (equal (alist-get "WORKSPACE" old nil nil #'equal)
@@ -983,6 +1055,11 @@ be reopened from any of their menus."
   (interactive)
   (factory-open-pr (factory--menu-get :dir)))
 
+(defun factory-menu-artifacts ()
+  "List the ticket's screenshots and videos."
+  (interactive)
+  (factory-artifacts (factory--menu-get :dir)))
+
 (defun factory-menu-workspace ()
   "Open the ticket's workspace in majutsu."
   (interactive)
@@ -1019,7 +1096,9 @@ be reopened from any of their menus."
     ("b" "open brief" factory-menu-brief
      :if (lambda () (memq (factory--menu-get :brief) '(signed unsigned))))
     ("w" "workspace (majutsu)" factory-menu-workspace :if (lambda () (factory--menu-get :workspace)))
-    ("p" "pull request" factory-menu-pr :if (lambda () (factory--ticket-prs (factory--menu-get :ticket))))]
+    ("p" "pull request" factory-menu-pr :if (lambda () (factory--ticket-prs (factory--menu-get :ticket))))
+    ("a" "artifacts (screenshots, videos, Loom)" factory-menu-artifacts
+     :if (lambda () (factory--ticket-artifacts (factory--menu-get :ticket))))]
    ["Research"
     ("r" factory-menu-research :description factory--research-desc)
     ("R" "new research session" factory-menu-new-research)]]
@@ -1177,6 +1256,7 @@ SESSION-ID, when given, becomes the conversation's ID (--session-id)."
     (pop-to-buffer-same-window (current-buffer))))
 
 (autoload 'factory-triage "factory-triage" nil t)
+(autoload 'factory-artifacts "factory-triage" nil t)
 
 ;;;; Keys
 
