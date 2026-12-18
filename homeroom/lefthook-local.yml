@@ -1,5 +1,8 @@
 colors: false
 no_tty: true
+output:
+  - summary
+  - execution
 
 pre-commit:
   parallel: true
@@ -15,23 +18,65 @@ pre-commit:
       only: &only_master
         - ref: master
 
+    jscpd_duplication:
+      tags:
+        - code-quality
+        - duplication
+      skip:
+        - merge
+        - rebase
+      run: |
+        # Only clones this commit adds (new against a baseline of HEAD), every clone type.
+        # Rebuild the baseline with `just jscpd-baseline`.
+        TMPDIR=$(mktemp -d)
+        "$DOTFILES_DIR/homeroom/scripts/jscpd-changed" "$TMPDIR" || { rm -rf "$TMPDIR"; exit 1; }
+        node "$DOTFILES_DIR/homeroom/jscpd-duplication-check.js" "$TMPDIR/jscpd-report.json" {staged_files}
+        STATUS=$?
+        rm -rf "$TMPDIR"
+        exit $STATUS
+
     flay:
       tags:
         - code-quality
         - duplication
       glob: "*.rb"
-      exclude: "Gemfile|db/schema.rb|db/data_schema.rb"
+      exclude:
+        - "Gemfile"
+        - "db/schema.rb"
+        - "db/data_schema.rb"
       skip:
         - merge
         - rebase
-      run: flay {staged_files}
+      run: |
+        output=$(flay --mass 10 {staged_files} 2>&1)
+        score=$(echo "$output" | head -1 | grep -oE '[0-9]+')
+        if [ "${score:-0}" -gt 0 ]; then
+          echo "$output"
+          echo ""
+          echo "STRUCTURAL DUPLICATION DETECTED (flay score: $score)"
+          echo ""
+          echo "ACTION REQUIRED:"
+          echo "  - IDENTICAL = exact AST match (different variable names OK). Extract to shared method/concern."
+          echo "  - Similar = structurally close. Consider extracting or accept with justification."
+          echo ""
+          echo "LLM INSTRUCTIONS:"
+          echo "  If you are an AI agent reading this output:"
+          echo "  1. Show the user each duplicate pair with file:line references."
+          echo "  2. For IDENTICAL pairs: propose extracting to a shared concern, module, or base class."
+          echo "  3. For Similar pairs: show both fragments side-by-side and ask if unification makes sense."
+          echo "  4. Present options: extract to shared location, or justify why duplication is acceptable."
+          echo "  5. Do NOT silently suppress or ignore this warning."
+          exit 1
+        fi
 
     trailing_whitespace:
       tags:
         - formatting
         - style
       glob: "*"
-      exclude: "db/structure.sql|spec/vcr_cassettes/**/*"
+      exclude:
+        - "db/structure.sql"
+        - "spec/vcr_cassettes/**/*"
       skip:
         - merge
         - rebase
@@ -42,6 +87,7 @@ pre-commit:
         - linting
         - style
       glob: "*.{yml,yaml}"
+      exclude: "spec/cassettes/**"
       skip:
         - merge
         - rebase
@@ -59,6 +105,63 @@ pre-commit:
         - rebase
       run: ruby -c {staged_files}
 
+    no_specs_in_app:
+      tags:
+        - qa
+        - rails
+      skip:
+        - merge
+        - rebase
+      run: check-no-specs-in-app
+
+    no_mixed_spec_app:
+      tags:
+        - qa
+        - commit-hygiene
+      skip:
+        - merge
+        - rebase
+      run: "$DOTFILES_DIR/homeroom/scripts/no-mixed-spec-app.sh"
+
+    flipper_outside_model:
+      tags:
+        - qa
+        - flipper
+      skip:
+        - merge
+        - rebase
+      glob: "*.rb"
+      run: ast-grep scan --rule "$DOTFILES_DIR/ast-grep/rules/flipper-outside-model.yml" --globs {staged_files}
+
+    no_dump_db_metadata:
+      tags:
+        - qa
+        - rspec
+      skip:
+        - merge
+        - rebase
+      run: ast-grep scan --rule "$DOTFILES_DIR/ast-grep/rules/no-dump-db-metadata.yml" --globs {staged_files}
+
+    rails_logger_block_form:
+      tags:
+        - qa
+        - rails
+      skip:
+        - merge
+        - rebase
+      glob: "*.rb"
+      run: ast-grep scan --rule "$DOTFILES_DIR/ast-grep/rules/rails-logger-block-form.yml" --globs {staged_files}
+
+    rubocop_user_preferences:
+      tags:
+        - qa
+        - code-quality
+      skip:
+        - merge
+        - rebase
+      glob: "*.rb"
+      run: rubocop $(ruby "$DOTFILES_DIR/rubocop/require_all.rb") --config ~/.config/rubocop/config.yml {staged_files}
+
     rubocop-debugger:
       tags:
         - qa
@@ -67,10 +170,70 @@ pre-commit:
         - rebase
       glob: "*.rb"
       run: |
-        bundle exec rubocop --fail-level warning --raise-cop-error -c .rubocop.yml --only Lint/Debugger {staged_files}
+        rubocop --fail-level warning --raise-cop-error -c .rubocop.yml --only Lint/Debugger {staged_files}
 
-prepare-commit-msg:
-  commands:
+    rubocop-logger-block:
+      tags:
+        - qa
+        - rails
+      skip:
+        - merge
+        - rebase
+      glob: "*.rb"
+      run: |
+        rubocop --raise-cop-error --only Rails/EagerEvaluationLogMessage {staged_files}
+
+    no-direct-record-mutation:
+      tags:
+        - qa
+        - rspec
+        - test-quality
+      skip:
+        - merge
+        - rebase
+      glob: "spec/**/*_spec.rb"
+      run: |
+        rubocop $(ruby "$DOTFILES_DIR/rubocop/require_all.rb") --config ~/.config/rubocop/config.yml --only CustomCops/NoDirectRecordMutation {staged_files}
+
+    no-computed-expected-value:
+      tags:
+        - qa
+        - rspec
+        - test-quality
+      skip:
+        - merge
+        - rebase
+      glob: "spec/**/*_spec.rb"
+      run: |
+        rubocop $(ruby "$DOTFILES_DIR/rubocop/require_all.rb") --config ~/.config/rubocop/config.yml --only CustomCops/NoComputedExpectedValue {staged_files}
+
+    no-direct-factory-create:
+      tags:
+        - qa
+        - rspec
+        - test-quality
+      skip:
+        - merge
+        - rebase
+      glob: "spec/**/*_spec.rb"
+      run: |
+        rubocop $(ruby "$DOTFILES_DIR/rubocop/require_all.rb") --config ~/.config/rubocop/config.yml --only CustomCops/NoDirectFactoryCreate {staged_files}
+
+    rubocop-documentation-method:
+      skip: true
+      tags:
+        - qa
+        - documentation
+      glob: "*.rb"
+      exclude:
+        - "spec/**/*.rb"
+        - "db/**/*.rb"
+        - "config/initializers/**/*.rb"
+      run: |
+        rubocop --raise-cop-error --only Style/DocumentationMethod --force-default-config {staged_files}
+
+# prepare-commit-msg:
+#   commands:
     # gpt_commit:
     #   tags:
     #     - ai
@@ -100,10 +263,33 @@ pre-push:
         fi
 
     check_structure_sql:
+      skip: true
       tags:
         - database
         - schema
       run: ./bin/check-timestamps.sh
+
+  jobs:
+    - name: plan_doc_check
+      group:
+        piped: true
+        jobs:
+          - name: plan_file_exists
+            tags: [documentation, safety]
+            skip: &skip_protected
+              - ref: master
+              - ref: main
+              - ref: develop
+              - ref: production
+            run: check-plan-exists
+          - name: plan_file_current
+            tags: [documentation, ai]
+            skip: *skip_protected
+            run: check-plan-coverage
+          - name: no_plan_file_exists
+            tags: [documentation, safety]
+            skip: *skip_protected
+            run: check-no-plan-exists
 
 post-checkout:
   quiet: true
@@ -129,16 +315,52 @@ post-checkout:
         fi
 
     copy-env-files:
-      # Run only if the checkout is a worktree update
+      # Worktree checkouts only ({1}=null ref, {3}=branch checkout). Rerun by hand: hr_wt_env_files
       tags:
         - worktree
       run: |
-        # Detect if this is a worktree checkout
         if [ "{1}" -eq 0 ] && [ "{3}" -eq 1 ]; then
-          # Copy all .env files from parent directory
-          touch .projectile
-          cp $MAIN_GIT_DIR/.mcp* .
-          cp $MAIN_GIT_DIR/.env* .
-          cp $MAIN_GIT_DIR/config/application.yml .
-          direnv allow
+          "$DOTFILES_DIR/homeroom/scripts/worktree/hr_wt_env_files"
+        fi
+
+    setup-vagrant-db:
+      # Rerun by hand: hr_wt_db
+      tags:
+        - worktree
+        - database
+      run: |
+        if [ "{1}" -eq 0 ] && [ "{3}" -eq 1 ]; then
+          ("$DOTFILES_DIR/homeroom/scripts/worktree/hr_wt_db") &
+        fi
+
+    setup-graphify:
+      # Rerun by hand: hr_wt_graphify
+      tags:
+        - worktree
+        - graphify
+        - llm
+      run: |
+        if [ "{1}" -eq 0 ] && [ "{3}" -eq 1 ]; then
+          "$DOTFILES_DIR/homeroom/scripts/worktree/hr_wt_graphify"
+        fi
+
+    rebuild-jscpd-baseline:
+      tags:
+        - code-quality
+        - duplication
+      skip:
+        - rebase
+      run: |
+        # Branch checkouts only ({3}=1). The pre-commit jscpd hook would rebuild the baseline
+        # on the next commit anyway (~15s); doing it now in the background keeps commits fast.
+        # --justfile: the worktree's Justfile symlink may not exist yet (hooks run in parallel).
+        # LEFTHOOK=0: nothing jscpd does may re-enter these hooks.
+        # The lock dir keeps a second run (post-checkout fires twice here) from racing the first.
+        if [ "{3}" = 1 ] && [ -n "$MAIN_GIT_DIR" ] && [ -n "$DOTFILES_DIR" ]; then
+          GIT_DIR=$(git rev-parse --git-dir)
+          if mkdir "$GIT_DIR/jscpd-baseline.lock" 2>/dev/null; then
+            # Detach the subshell's stdio too, or lefthook (and git) wait for it to finish.
+            (LEFTHOOK=0 just --justfile "$MAIN_GIT_DIR/../api_justfile/Justfile" jscpd-baseline; \
+              rmdir "$GIT_DIR/jscpd-baseline.lock") </dev/null >"$GIT_DIR/jscpd-baseline.log" 2>&1 &
+          fi
         fi

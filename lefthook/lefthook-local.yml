@@ -87,6 +87,16 @@ pre-commit:
       run: erb_lint -a {staged_files}
       stage_fixed: true
 
+    no_complex_initialize_assignment:
+      tags:
+        - qa
+        - code-quality
+      skip:
+        - merge
+        - rebase
+      glob: "*.rb"
+      run: rubocop --require "$DOTFILES_DIR/rubocop/cops/no_complex_initialize_assignment.rb" --require "$DOTFILES_DIR/rubocop/cops/no_ivar_outside_entry_method.rb" --config ~/.config/rubocop/config.yml {staged_files}
+
     rubocop-debugger:
       tags:
         - qa

@@ -18,9 +18,17 @@
       straight-vc-git-upstream-remote "origin"
       straight-vc-git-primary-remote "my-version")
 
+(setq straight-current-profile 'spacemacs)
 
 (setq straight-packages '(
-                          (cond-let :host github :repo "tarsius/cond-let" :files ("*.el"))
+                          (magit-auto-detach :host github :repo "dcluna/magit-auto-detach" :files ("*.el" "bin"))
+                          (pi-coding-agent :host github :repo "dnouri/pi-coding-agent"
+                                           :my-fork (:host github :repo "dcluna/pi-coding-agent"))
+                          (majutsu :host github :repo "0WD0/majutsu")
+                          agent-shell
+                          shell-maker
+                          acp
+                          (cond-let :host github :repo "tarsius/cond-let")
                           eshell-atuin
                           (lem :fetcher codeberg :repo "martianh/lem.el" :files ("lisp/*.el"))
                           (elfeed-tube :host github :repo "karthink/elfeed-tube" :files ("*.el"))
@@ -44,7 +52,7 @@
                           (homebrew :type git :host github :repo "jdormit/homebrew.el")
                           git-link
                           ;; (cyberpunk-2019 :type git :host github :repo "the-frey/cyberpunk-2019")
-                          ;; (forge :type git :host github :repo "magit/forge")
+                          (forge :type git :host github :repo "magit/forge" :commit "d4eb8d1be55398e350c8a68b0c355f5166418843")
                           minitest
                           helpful
                           (enh-ruby-mode :type git :host github :repo "zenspider/enhanced-ruby-mode")
@@ -67,16 +75,17 @@
                           ;; graphql-mode
                           ;; lsp-mode
                           jq-mode
-                          (rubocop :type git :host github :repo "dcluna/rubocop-emacs"
-                                   :upstream (:host github :repo "bbatsov/rubocop-emacs"))
+                          (rubocop :type git :host github :repo "bbatsov/rubocop-emacs"
+                                   :my-fork (:host github :repo "dcluna/rubocop-emacs"))
                           ;; org
                           (vlf :type git :host github :repo "m00natic/vlfi")
                           evil-numbers
-                          auto-minor-mode))
-                          ;; (helm-c-yasnippet :type git :host github :repo "dcluna/helm-c-yasnippet"
-                          ;;                   :branch "fix-helm-insert-on-region"
-                          ;;                   :upstream (:host github
-                          ;;                                    :repo "emacs-jp/helm-c-yasnippet"))
+                          auto-minor-mode
+                          (atomic-chrome :host github :repo "KarimAziev/atomic-chrome")))
+;; (helm-c-yasnippet :type git :host github :repo "dcluna/helm-c-yasnippet"
+;;                   :branch "fix-helm-insert-on-region"
+;;                   :upstream (:host github
+;;                                    :repo "emacs-jp/helm-c-yasnippet"))
 (defun my-straight-installed-p (package)
   "Return non-nil if PACKAGE is installed by `straight'."
   (gethash (if (symbolp package) (symbol-name package) package) straight--recipe-cache))
@@ -189,10 +198,12 @@ call the original function `package-activate'."
    ;; of a list then all discovered layers will be installed.
    dotspacemacs-configuration-layers
    '(
-     windows-scripts
+     graphql
+     vagrant
+     ;; windows-scripts
      kubernetes
      ;; openai
-     (elfeed :variables rmh-elfeed-org-files (list (expand-file-name "~/dotfiles/elfeed.org")))
+     ;; (elfeed :variables rmh-elfeed-org-files (list (expand-file-name "~/dotfiles/elfeed.org")))
      finance
      ;; (scala :variables scala-backend 'scala-metals)
      imenu-list
@@ -210,7 +221,7 @@ call the original function `package-activate'."
      (ivy :variables ivy-wrap t ivy-height 25 ivy-enable-advanced-buffer-information t)
      rust
      ;; (mu4e :variables mu4e-installation-path "~/code/mu/mu4e" mu4e-maildir "~/.StackBuildersMaildir")
-     (ranger :variables ranger-show-preview t ranger-cleanup-on-disable t ranger-ignored-extensions '("mkv" "iso" "mp4") ranger-max-preview-size 10)
+     (ranger :variables ranger-show-preview t ranger-cleanup-on-disable t ranger-ignored-extensions '("mkv" "iso" "mp4") ranger-max-preview-size 10 ranger-override-dired nil)
      ;; asm
      csv
      ;; erc
@@ -254,8 +265,8 @@ call the original function `package-activate'."
      ;; (clojure :variables clojure-enable-fancify-symbols t)
      (colors :variables
              colors-colorize-identifiers 'all)
-             ;; colors-enable-nyan-cat-progress-bar (display-graphic-p)
-             ;; nyan-minimum-window-width 64)
+     ;; colors-enable-nyan-cat-progress-bar (display-graphic-p)
+     ;; nyan-minimum-window-width 64)
      theming
      themes-megapack
      common-lisp
@@ -286,6 +297,12 @@ call the original function `package-activate'."
    ;; packages then consider to create a layer, you can also put the
    ;; configuration in `dotspacemacs/config'.
    dotspacemacs-additional-packages `(
+                                      ghostel
+                                      jwt
+                                      comment-dwim-2
+                                      magit-tbdiff
+                                      just-mode
+                                      copilot
                                       mise
                                       difftastic
                                       flyover
@@ -311,12 +328,16 @@ call the original function `package-activate'."
                                       elfeed-tube-mpv
                                       discover
                                       ellama
+                                      ai-code
+                                      agent-shell
+                                      acp
+                                      shell-maker
                                       catppuccin-theme
                                       ;; avk-emacs-themes
                                       mastodon
                                       envrc
                                       ;; codegpt
-                                      ;; eat
+                                      eat
                                       ;; (copilot :location (recipe
                                       ;;                     :fetcher github
                                       ;;                     :repo "zerolfx/copilot.el"
@@ -424,7 +445,7 @@ call the original function `package-activate'."
                                        :upgrade 't)
                                       evil-embrace
                                       editorconfig)
-                                      ;; wsd-mode
+   ;; wsd-mode
 
 
    ;; A list of packages and/or extensions that will not be install and loaded.
@@ -600,7 +621,7 @@ user code."
   (setq configuration-layer-elpa-archives
         '(("melpa-stable" . "stable.melpa.org/packages/")
           ("melpa" . "melpa.org/packages/")
-          ("org" . "orgmode.org/elpa/")
+          ;; ("org" . "orgmode.org/elpa/")
           ("nongnu" . "elpa.nongnu.org/nongnu/")
           ("gnu" . "elpa.gnu.org/packages/")
           ("jcs-elpa" . "https://jcs-emacs.github.io/jcs-elpa/packages/")))
@@ -618,4 +639,6 @@ user code."
   ;; (add-to-list 'package-pinned-packages '(async . "melpa-stable"))
 
 (defun dotspacemacs/user-config ()
-  (load-file (expand-file-name "~/spacemacs-user-config.el")))
+  (setq debug-on-error t)
+  (load-file (expand-file-name "~/spacemacs-user-config.el"))
+  (setq debug-on-error nil))

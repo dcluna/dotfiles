@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Run the lefthook post-checkout hooks that `git worktree add` triggers in an
+# existing workspace or worktree. jj never runs git hooks, and a git worktree
+# can miss them too (created from the VM, LEFTHOOK=0, a failed hook).
+#
+# Usage: jj-workspace-setup [<dir>] [--all | lefthook run options...]
+# Run as `jj wssetup` (jj util exec alias). <dir> defaults to the current directory.
+# With no options, only copy-env-files runs: setup-vagrant-db reloads the
+# schema, which would wipe an existing worktree's dev DB. --all runs every
+# post-checkout hook, as for a fresh checkout (jj-workspace-add does this).
+set -euo pipefail
+
+if [[ $# -gt 0 && $1 != -* ]]; then
+  cd "$1"
+  shift
+fi
+
+if [[ ${1:-} == --all ]]; then
+  shift
+elif [[ $# -eq 0 ]]; then
+  set -- --command copy-env-files
+fi
+
+main=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+# Use the main checkout's env (MAIN_GIT_DIR, LEFTHOOK_CONFIG): a new workspace
+# has no .envrc until copy-env-files writes one. These are the args git passes
+# on a fresh worktree: null previous HEAD, new HEAD, branch checkout.
+direnv exec "$main" lefthook run post-checkout "$@" \
+  0000000000000000000000000000000000000000 "$(git rev-parse HEAD)" 1

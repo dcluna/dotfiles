@@ -560,84 +560,253 @@ Offers completion for existing tmux sessions."
 (defun dcl/evil-ex-run-current-line (arg)
   (interactive "p")
   (dcl/many-times-interactive-command arg var (evil-ex (concat "! " (current-line)))))
-(defun dcl/magit-branch-rebase ()
-  (interactive)
-  (let ((curbranch (magit-name-branch "HEAD"))
-        (var 0)
-        (created nil))
-    (while (and (not created) (< var 10))
-      (let ((branch-name (format "%s_before_rebase%s"
-                                 curbranch
-                                 (if (> var 0)
-                                     (format "_%d" var)
-                                   ""))))
-        (when (not (magit-branch-p branch-name))
-          (magit-branch branch-name curbranch)
-          (message (concat "Created branch " branch-name))
-          (setq created t)))
-      (setq var (1+ var)))
-    (unless created
-      (message "before-rebase branch was not created, remove a few of them"))))
+      (defun dcl/magit-branch-rebase ()
+        (interactive)
+        (let ((curbranch (magit-name-branch "HEAD"))
+              (var 0)
+              (created nil))
+          (while (and (not created) (< var 10))
+            (let ((branch-name (format "%s_before_rebase%s"
+                                       curbranch
+                                       (if (> var 0)
+                                           (format "_%d" var)
+                                         ""))))
+              (when (not (magit-branch-p branch-name))
+                (magit-branch branch-name curbranch)
+                (message (concat "Created branch " branch-name))
+                (setq created t)))
+            (setq var (1+ var)))
+          (unless created
+            (message "before-rebase branch was not created, remove a few of them"))))
 
-(defun git/get-branch-url ()
-  "Returns the name of the remote branch, without 'origin'."
-  (replace-regexp-in-string
-   "^origin\/"
-   ""
-   (substring-no-properties (magit-get-push-branch))))
+      (defun git/get-branch-url ()
+        "Returns the name of the remote branch, without 'origin'."
+        (replace-regexp-in-string
+         "^origin\/"
+         ""
+         (substring-no-properties (magit-get-push-branch))))
 
-;; taken from http://endlessparentheses.com/create-github-prs-from-emacs-with-magit.html
-(defun endless/visit-pull-request-url (base)
-  "visit the current branch's pr on github and compares it against BASE."
-  (interactive (list (magit-read-other-branch-or-commit "Compare with")))
-  (browse-url
-   (format "%s/compare/%s...%s"
-           (replace-regexp-in-string "git@github.com:" "https://www.github.com/"
-                                     (replace-regexp-in-string "\.git$" "" (magit-get "remote.origin.url")))
-           base
-           (git/get-branch-url)
-           )))
+      ;; taken from http://endlessparentheses.com/create-github-prs-from-emacs-with-magit.html
+      (defun endless/visit-pull-request-url (base)
+        "visit the current branch's pr on github and compares it against BASE."
+        (interactive (list (magit-read-other-branch-or-commit "Compare with")))
+        (browse-url
+         (format "%s/compare/%s...%s"
+                 (replace-regexp-in-string "git@github.com:" "https://www.github.com/"
+                                           (replace-regexp-in-string "\.git$" "" (magit-get "remote.origin.url")))
+                 base
+                 (git/get-branch-url))))
 
-(defun github/copy-branch-url ()
-  "Copies the current branch's url on Github. Does not check if it actually exists before copying."
-  (interactive)
-  (message
-   (kill-new
-    (format "%s/tree/%s"
-            (replace-regexp-in-string "git@github.com:" "https://github.com/"
-                                      (replace-regexp-in-string "\.git$" "" (magit-get "remote.origin.url")))
-            (git/get-branch-url)
-            ))))
 
-(defun github/copy-file-url (curbranch)
-  (interactive (list (magit-read-branch "Branch: ")))
-  (let* ((toplevel (replace-regexp-in-string "\/$" "" (magit-toplevel)))
-         (curbranch (or curbranch (magit-get-current-branch)))
-         (pathtofile (replace-regexp-in-string (regexp-quote toplevel) "" (buffer-file-name))))
-    (message
-     ;; format: $REMOTE-URL/blob/$BRANCH/$PATHTOFILE
-     (kill-new (format "%s/blob/%s%s#%s"
-                       (replace-regexp-in-string "\.git$" "" (magit-get "remote.origin.url"))
-                       curbranch
-                       pathtofile
-                       (mapconcat (lambda (pos) (format "L%s" (line-number-at-pos pos)))
-                                  (if (region-active-p)
-                                      (list (region-beginning) (region-end))
-                                    (list (point))) "-"))))))
+      (defun github/copy-branch-url ()
+        "Copies the current branch's url on Github. Does not check if it actually exists before copying."
+        (interactive)
+        (message
+         (kill-new
+          (format "%s/tree/%s"
+                  (replace-regexp-in-string "git@github.com:" "https://github.com/"
+                                            (replace-regexp-in-string "\.git$" "" (magit-get "remote.origin.url")))
+                  (git/get-branch-url)))))
 
-(defun dcl/worktree-origin-master ()
-  "Create a new worktree for the origin/master branch under .worktrees/."
-  (interactive)
-  (let ((default-directory (magit-toplevel))
-        (branch-name (read-string "New branch name: ")))
-    (magit-worktree-branch
-     (read-directory-name "Worktree directory: "
-                          default-directory
-                          nil
-                          nil
-                          (concat ".worktrees/" branch-name))
-     branch-name
-     (magit-read-branch-or-commit "Branching from: " "origin/master"))))
+
+      (defun github/copy-file-url (curbranch)
+        (interactive (list (magit-read-branch "Branch: ")))
+        (let* ((toplevel (replace-regexp-in-string "\/$" "" (magit-toplevel)))
+               (curbranch (or curbranch (magit-get-current-branch)))
+               (pathtofile (replace-regexp-in-string (regexp-quote toplevel) "" (buffer-file-name))))
+          (message
+           ;; format: $REMOTE-URL/blob/$BRANCH/$PATHTOFILE
+           (kill-new (format "%s/blob/%s%s#%s"
+                             (replace-regexp-in-string "\.git$" "" (magit-get "remote.origin.url"))
+                             curbranch
+                             pathtofile
+                             (mapconcat (lambda (pos) (format "L%s" (line-number-at-pos pos)))
+                                        (if (region-active-p)
+                                            (list (region-beginning) (region-end))
+                                          (list (point))) "-"))))))
+
+      (defun dcl/worktree-origin-master ()
+        "Create a new worktree for the origin/master branch under .worktrees/."
+        (interactive)
+        (let ((default-directory (magit-toplevel))
+              (branch-name (read-string "New branch name: ")))
+          (magit-worktree-branch
+           (read-directory-name "Worktree directory: "
+                                default-directory
+                                nil
+                                nil
+                                (concat ".worktrees/" branch-name))
+           branch-name
+           (magit-read-branch-or-commit "Branching from: " "origin/master"))))
+
+      (defun dcl/magit-jj-workspace-bookmarks ()
+        "Alist of (ROOT . BOOKMARKS) for each jj workspace of this repo.
+BOOKMARKS are the local bookmarks on the workspace's @, else on @-
+\(the usual spot when @ is an empty change on top of a bookmark)."
+        (when-let ((root (locate-dominating-file default-directory ".jj"))
+                   ((executable-find "jj")))
+          (let ((default-directory root))
+            (mapcan (lambda (line)
+                      (pcase (split-string line "\t")
+                        (`(,dir ,(and bookmarks (pred (not string-empty-p))))
+                         (list (cons (file-truename (file-name-as-directory dir))
+                                     bookmarks)))))
+                    (process-lines-ignore-status
+                     "jj" "workspace" "list" "--ignore-working-copy" "-T"
+                     (concat "root ++ \"\\t\" ++ coalesce("
+                             "target.local_bookmarks().join(\" \"),"
+                             " target.parents().map(|c| c.local_bookmarks().join(\" \")).join(\" \"))"
+                             " ++ \"\\n\""))))))
+
+      (defun dcl/magit-insert-worktrees--jj-bookmarks (fn)
+        "Call FN, labelling branchless worktrees with their jj bookmarks."
+        (let* ((bookmarks (dcl/magit-jj-workspace-bookmarks))
+               (list-worktrees (symbol-function 'magit-list-worktrees)))
+          (if (null bookmarks)
+              (funcall fn)
+            (cl-letf (((symbol-function 'magit-list-worktrees)
+                       (lambda ()
+                         (mapcar (pcase-lambda (`(,dir ,commit ,branch . ,rest))
+                                   `(,dir ,commit
+                                          ,(or branch
+                                               (cdr (assoc (file-truename (file-name-as-directory dir))
+                                                           bookmarks)))
+                                          ,@rest))
+                                 (funcall list-worktrees)))))
+              (funcall fn)))))
+
+      (advice-add 'magit-insert-worktrees :around #'dcl/magit-insert-worktrees--jj-bookmarks)
+
+
+      (defun dcl/worktree-entries ()
+        "Return a list of plists describing each git worktree.
+      Each plist has :branch and :directory keys."
+        (let* ((default-directory (magit-toplevel))
+               (raw-lines (magit-git-lines "worktree" "list" "--porcelain"))
+               (worktrees nil)
+               (current nil))
+          (dolist (line raw-lines)
+            (cond
+             ((string-prefix-p "worktree " line)
+              (when current
+                (unless (plist-get current :branch)
+                  (plist-put current :branch "(unknown)"))
+                (push current worktrees))
+              (setq current (list :directory (substring line 9))))
+             ((string-prefix-p "branch " line)
+              (plist-put current :branch
+                         (replace-regexp-in-string "^refs/heads/" "" (substring line 7))))
+             ((string-equal "detached" line)
+              (plist-put current :branch "(detached HEAD)"))
+             ((string-equal "bare" line)
+              (plist-put current :branch "(bare)"))))
+          (when current
+            (unless (plist-get current :branch)
+              (plist-put current :branch "(unknown)"))
+            (push current worktrees))
+          (nreverse worktrees)))
+
+      (defun dcl/worktree-list ()
+        "Display all git worktrees for the current repository in a buffer.
+      Shows branch name and directory in columns. Press RET or click to visit."
+        (interactive)
+        (let* ((worktrees (dcl/worktree-entries))
+               (max-branch (apply #'max (mapcar (lambda (wt) (length (plist-get wt :branch))) worktrees)))
+               (branch-width (max 12 (+ max-branch 2)))
+               (buf (get-buffer-create "*Worktrees*")))
+          (with-current-buffer buf
+            (let ((inhibit-read-only t))
+              (erase-buffer)
+              (insert (format (format "%%-%ds  %%s\n" branch-width) "Branch" "Directory"))
+              (insert (make-string (+ branch-width 2 40) ?-))
+              (insert "\n")
+              (dolist (wt worktrees)
+                (let ((start (point))
+                      (dir (plist-get wt :directory))
+                      (branch (plist-get wt :branch)))
+                  (insert (format (format "%%-%ds  %%s\n" branch-width) branch dir))
+                  (put-text-property start (point) 'worktree-dir dir))))
+            (goto-char (point-min))
+            (forward-line 2)
+            (setq buffer-read-only t)
+            (local-set-key (kbd "RET") #'dcl/worktree-list--visit)
+            (local-set-key (kbd "q") #'quit-window)
+            (local-set-key [mouse-1] #'dcl/worktree-list--click))
+          (pop-to-buffer buf)))
+
+      (defun dcl/worktree-list--visit ()
+        "Visit the worktree directory on the current line."
+        (interactive)
+        (when-let ((dir (get-text-property (line-beginning-position) 'worktree-dir)))
+          (dired dir)))
+
+      (defun dcl/worktree-list--click (event)
+        "Visit the worktree directory clicked on."
+        (interactive "e")
+        (let ((pos (posn-point (event-end event))))
+          (when pos
+            (goto-char pos)
+            (dcl/worktree-list--visit))))
+
+      (defun dcl/magit-worktree-delete--region-worktrees ()
+        "Return worktree directories found in the active region, or nil.
+Tries three sources per line, in order:
+1. `worktree-dir' text property (set by `dcl/worktree-list')
+2. `magit-section-value-if' for worktree sections (magit status buffer)
+3. Last whitespace-delimited token matched against known worktree paths"
+        (when (use-region-p)
+          (let ((known (mapcar #'car (magit-list-worktrees)))
+                (worktrees nil))
+            (save-excursion
+              (goto-char (region-beginning))
+              (while (< (point) (region-end))
+                (let ((dir (or (get-text-property (line-beginning-position) 'worktree-dir)
+                               (magit-section-value-if 'worktree)
+                               (let ((token (car (last (split-string
+                                                        (buffer-substring-no-properties
+                                                         (line-beginning-position)
+                                                         (line-end-position)))))))
+                                 (car (member token known))))))
+                  (when dir (push dir worktrees)))
+                (forward-line 1)))
+            (delete-dups (nreverse worktrees)))))
+
+      (defun dcl/magit-worktree-delete--override (worktree)
+        "Delete WORKTREE, or all worktrees in the active region if one exists.
+When called interactively with an active region, skips the completing-read
+prompt and instead extracts worktrees from each line in the region.
+Each line is checked for a `worktree-dir' text property (set by
+`dcl/worktree-list') then falls back to matching the first token against
+known worktree paths."
+        (interactive
+         (list (unless (dcl/magit-worktree-delete--region-worktrees)
+                 (magit-completing-read "Delete worktree"
+                                        (mapcar #'car (cdr (magit-list-worktrees)))
+                                        nil t nil nil
+                                        (magit-section-value-if 'worktree)))))
+        (if (null worktree)
+            (dolist (wt (dcl/magit-worktree-delete--region-worktrees))
+              (funcall (advice--cd*r (symbol-function 'magit-worktree-delete)) wt))
+          (funcall (advice--cd*r (symbol-function 'magit-worktree-delete)) worktree)))
+
+      (advice-add 'magit-worktree-delete :override #'dcl/magit-worktree-delete--override)
+
+      (defun dcl/plan-doc-toggle-mode ()
+        "Toggle plan-doc mode between enforce and clean for the current worktree.
+Requires the current directory to be inside a git repository."
+        (interactive)
+        (let* ((default-directory (or (magit-toplevel) default-directory))
+               (current (string-trim
+                         (shell-command-to-string "git config plan-doc.mode 2>/dev/null || echo enforce")))
+               (new-mode (if (string= current "clean") "enforce" "clean")))
+          ;; Ensure worktreeConfig extension is enabled
+          (unless (string= (string-trim
+                             (shell-command-to-string
+                              "git config extensions.worktreeConfig 2>/dev/null"))
+                            "true")
+            (shell-command "git config extensions.worktreeConfig true"))
+          (shell-command (format "git config --worktree plan-doc.mode %s" new-mode))
+          (message "Plan doc mode: %s → %s [%s]" current new-mode (abbreviate-file-name default-directory))))
       (defun magit-history-checkout ()
         (interactive)
         (magit-checkout (magit-completing-read "Branch: " (magit-history-branches))))
@@ -795,24 +964,61 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
         '(
           ("union" . #x222a)
           ;; ("distinct" . (vector #x2203 #x0021 4 4))
-          ("distinct" . (list '(Br . Bl) #x2203 #x0021))
+          ;; ("distinct" . (list '(Br . Bl) #x2203 #x0021))
           ("count" . #x23)
           ("null" . #x2205)
           ("left join" . #x27d5)
           ("right join" . #x27d6)
           ("inner join" . #x2229)))
   (prettify-symbols-mode 1))
+(defun dcl/magit-toggle-sections (hooks label)
+  "Toggle HOOKS in `magit-status-sections-hook'. LABEL used in message."
+  (if (-any? (lambda (h) (-contains? magit-status-sections-hook h)) hooks)
+      (progn
+        (dolist (h hooks) (remove-hook 'magit-status-sections-hook h))
+        (message "%s sections off" label))
+    (progn
+      (dolist (h hooks) (magit-add-section-hook 'magit-status-sections-hook h nil t))
+      (message "%s sections on" label))))
+
 (defun dcl-toggle-forge-sections ()
   (interactive)
-  (if (or (-contains? magit-status-sections-hook 'forge-insert-pullreqs) (-contains? magit-status-sections-hook 'forge-insert-issues))
-      (progn
-        (remove-hook 'magit-status-sections-hook 'forge-insert-pullreqs)
-        (remove-hook 'magit-status-sections-hook 'forge-insert-issues)
-        (message "Forge sections off"))
-    (progn
-      (magit-add-section-hook 'magit-status-sections-hook 'forge-insert-pullreqs nil t)
-      (magit-add-section-hook 'magit-status-sections-hook 'forge-insert-issues   nil t)
-      (message "Forge sections on"))))
+  (dcl/magit-toggle-sections '(forge-insert-pullreqs forge-insert-issues) "Forge"))
+
+(defun dcl/magit-toggle-worktree-sections ()
+  (interactive)
+  (dcl/magit-toggle-sections '(magit-insert-worktrees) "Worktree"))
+(defun dcl/env-var-to-noweb (beg end)
+  "Convert $ENV_VAR to <<env_var>> noweb reference in region or at point."
+  (interactive
+   (if (use-region-p)
+       (list (region-beginning) (region-end))
+     (let ((bounds (bounds-of-thing-at-point 'symbol)))
+       (list (1- (car bounds)) (cdr bounds)))))
+  (let* ((text (buffer-substring-no-properties beg end))
+         (replacement (replace-regexp-in-string
+                       "\\$\\([A-Z_][A-Z0-9_]*\\)"
+                       (lambda (match)
+                         (concat "<<" (downcase (match-string 1 match)) ">>"))
+                       text)))
+    (delete-region beg end)
+    (insert replacement)))
+
+(defun dcl/noweb-to-env-var (beg end)
+  "Convert <<noweb_ref>> to $NOWEB_REF env var in region or at point."
+  (interactive
+   (if (use-region-p)
+       (list (region-beginning) (region-end))
+     (let ((bounds (bounds-of-thing-at-point 'symbol)))
+       (list (- (car bounds) 2) (+ (cdr bounds) 2)))))
+  (let* ((text (buffer-substring-no-properties beg end))
+         (replacement (replace-regexp-in-string
+                       "<<\\([a-z_][a-z0-9_]*\\)>>"
+                       (lambda (match)
+                         (concat "$" (upcase (match-string 1 match))))
+                       text)))
+    (delete-region beg end)
+    (insert replacement)))
 
 ;;auto-modes
 (add-to-list 'auto-mode-alist '("messages_ccodk_default.txt" . conf-javaprop-mode))
@@ -837,6 +1043,12 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
 
 (spacemacs/set-leader-keys-for-major-mode 'typescript-mode "ots" 'dcl/toggle-ts-and-js-file)
 (spacemacs/set-leader-keys-for-major-mode 'js2-mode "ots" 'dcl/toggle-ts-and-js-file)
+
+;; SPC o x i — noweb/env-var inflection
+(spacemacs/declare-prefix "oxi" "noweb inflection")
+(spacemacs/set-leader-keys
+  "oxie" 'dcl/env-var-to-noweb
+  "oxin" 'dcl/noweb-to-env-var)
 
 ;; configuration
 (setq backup-by-copying t backup-directory-alist '(("." . "~/.saves")) delete-old-versions t kept-new-versions 6 kept-old-versions 2 version-control t)
@@ -897,6 +1109,35 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
 
 (setq magit-section-initial-visibility-alist '((untracked . hide)
                                                (stashes . hide)))
+
+(defcustom dcl/protected-branches '("master" "main" "develop" "staging" "production")
+  "Branches that `magit-push-matching' should never push."
+  :type '(repeat string)
+  :group 'magit)
+
+(defun dcl/magit-push-matching (remote &optional args)
+  "Like `magit-push-matching' but skips protected branches."
+  (interactive (list (magit-read-remote "Push matching branches to" nil t)
+                     (magit-push-arguments)))
+  (let* ((local-branches (magit-list-local-branch-names))
+         (remote-branches (magit-list-remote-branch-names remote))
+         (remote-stripped (mapcar (lambda (b)
+                                   (string-remove-prefix (concat remote "/") b))
+                                 remote-branches))
+         (matching (seq-intersection local-branches remote-stripped))
+         (safe (seq-remove (lambda (b) (member b dcl/protected-branches)) matching))
+         (skipped (seq-intersection matching dcl/protected-branches)))
+    (when skipped
+      (message "Skipping protected branches: %s" (string-join skipped ", ")))
+    (if safe
+        (progn
+          (run-hooks 'magit-credential-hook)
+          (magit-run-git-async "push" "-v" args remote
+                               (mapcar (lambda (b) (format "refs/heads/%s:refs/heads/%s" b b))
+                                       safe)))
+      (user-error "No non-protected matching branches to push"))))
+
+(advice-add 'magit-push-matching :override #'dcl/magit-push-matching)
 (defun dcl/setup-whitespace-cleanup ()
   (add-hook 'before-save-hook #'whitespace-cleanup))
 
@@ -977,6 +1218,11 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
   (if (equal record-mode "unset")
       (setenv vcr-record-mode-var nil)
     (setenv vcr-record-mode-var record-mode)))
+(defun dcl/set-local-robe-port ()
+  (envrc-mode 1)
+  (setq-local robe-port (or (getenv "ROBE_PORT") "33315")))
+
+(add-hook 'inf-ruby-mode-hook #'dcl/set-local-robe-port)
 (setq rust-format-on-save t)
 ;; (require 'indium)
 ;; (add-hook 'js2-mode-hook #'indium-interaction-mode)
@@ -991,16 +1237,258 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
 (setq nov-text-width 200)
 (defadvice slack-start (before load-slack-teams)
   (unless slack-teams (load-file "~/.slack-teams.el.gpg")))
+(defun dcl/parse-postgres-uri (uri &optional name)
+  "Parse a postgres URI into an sql-connection-alist entry.
+URI should be like \"postgres://user:pass@host:port/dbname\".
+Optional NAME overrides the connection name (defaults to dbname).
+Returns a list suitable for pushing onto `sql-connection-alist'."
+  (when (string-match
+         "postgres\\(?:ql\\)?://\\([^:]*\\):\\([^@]*\\)@\\([^:]*\\):\\([0-9]+\\)/\\(.*\\)"
+         uri)
+    (let ((user (match-string 1 uri))
+          (password (match-string 2 uri))
+          (server (match-string 3 uri))
+          (port (string-to-number (match-string 4 uri)))
+          (database (match-string 5 uri)))
+      `(,(or name database)
+        (sql-product 'postgres)
+        (sql-user ,user)
+        (sql-password ,password)
+        (sql-server ,server)
+        (sql-port ,port)
+        (sql-database ,database)))))
+
+(defun dcl/add-sql-connection-from-uri (uri &optional name)
+  "Parse a postgres URI and add it to `sql-connection-alist'.
+Optional NAME overrides the connection name (defaults to dbname).
+If an entry with the same name already exists, it is replaced."
+  (interactive "sPostgres URI: ")
+  (if-let ((entry (dcl/parse-postgres-uri uri name)))
+      (progn
+        (setq sql-connection-alist
+              (cons entry (assoc-delete-all (car entry) sql-connection-alist)))
+        (message "Added SQL connection: %s" (car entry)))
+    (error "Could not parse URI: %s" uri)))
+
+(defun dcl/add-sql-connections-from-env (env-alist)
+  "Add SQL connections from environment variables.
+ENV-ALIST is a list of (ENV-VAR . CONNECTION-NAME) pairs.
+Each env var is checked with `getenv'; if set, the URI is parsed
+and added to `sql-connection-alist' with the given name."
+  (dolist (pair env-alist)
+    (when-let ((uri (getenv (car pair))))
+      (dcl/add-sql-connection-from-uri uri (cdr pair)))))
+
+(defun dcl/parse-pg-service-file (&optional file)
+  "Parse the libpq service FILE (default ~/.pg_service.conf).
+Returns an alist of (SERVICE-NAME . ((KEY . VALUE) ...))."
+  (with-temp-buffer
+    (insert-file-contents (expand-file-name (or file "~/.pg_service.conf")))
+    (let (services)
+      (dolist (line (split-string (buffer-string) "\n"))
+        (setq line (string-trim line))
+        (cond ((string-match "\\`\\[\\(.+\\)\\]\\'" line)
+               (push (list (match-string 1 line)) services))
+              ((and services
+                    (string-match "\\`\\([^#;=]+?\\)\\s-*=\\s-*\\(.*\\)\\'" line))
+               (nconc (car services)
+                      (list (cons (match-string 1 line) (match-string 2 line)))))))
+      (nreverse services))))
+
+(defun dcl/add-sql-connections-from-pg-service (&optional services file)
+  "Add the services in the libpq service FILE to `sql-connection-alist'.
+SERVICES is a list of service names to add; nil adds all of them.
+Each connection uses \"service=NAME\" as its database, so psql reads
+the host, port and sslmode from FILE.  The password comes from
+auth-source (~/.authinfo.gpg), matched on the service's host and user."
+  (dolist (service (dcl/parse-pg-service-file file))
+    (let-alist (mapcar (lambda (kv) (cons (intern (car kv)) (cdr kv)))
+                       (cdr service))
+      (when (or (null services) (member (car service) services))
+        (setq sql-connection-alist
+              (cons `(,(car service)
+                      (sql-product 'postgres)
+                      (sql-user ,(or .user ""))
+                      (sql-password ,(or (auth-source-pick-first-password
+                                          :host .host :user .user)
+                                         ""))
+                      (sql-server ,(or .host ""))
+                      (sql-port ,(if .port (string-to-number .port) 0))
+                      (sql-database ,(concat "service=" (car service))))
+                    (assoc-delete-all (car service) sql-connection-alist)))))))
+
+(define-advice sql-comint-postgres (:around (orig &rest args) dcl/pgpassword)
+  "Pass `sql-password' to psql as PGPASSWORD.  sql.el ignores it for Postgres."
+  (let ((process-environment
+         (if (and (stringp sql-password) (not (string-empty-p sql-password)))
+             (cons (concat "PGPASSWORD=" sql-password) process-environment)
+           process-environment)))
+    (apply orig args)))
+
 (defun dcl/load-sql-connections ()
   (interactive)
   (let ((sql-connection-file-name (expand-file-name "~/dotfiles/sql-connections.el.gpg")))
     (if (file-exists-p sql-connection-file-name)
       (load-file sql-connection-file-name))))
 
-(if (fboundp 'sqlformat-on-save-mode)
-    (add-hook 'sql-mode-hook 'sqlformat-on-save-mode))
+;; (if (fboundp 'sqlformat-on-save-mode)
+;;     (add-hook 'sql-mode-hook 'sqlformat-on-save-mode))
 
 (dcl/load-sql-connections)
+;;; Claude query log — org-babel SQL query logging
+(defvar dcl/claude-query-log-dir "~/Projects/"
+  "Base directory for query log org files.")
+
+(defvar dcl/claude-query-log-enabled t
+  "When nil, Claude will not attempt to log queries to org files.")
+
+(defvar dcl/claude-query-log--current-session nil
+  "Internal cache for the active query log session.
+Plist with :file, :connection, :engine keys.  Set by `dcl/claude-query-log-setup',
+read by `dcl/claude-query-log-current'.  Do not set manually.")
+
+(defvar dcl/claude-query-log-engine-alist
+  '((postgres . "postgresql")
+    (mysql . "mysql")
+    (sqlite . "sqlite")
+    (ms . "mssql")
+    (oracle . "oracle"))
+  "Mapping from `sql-product' symbols to org-babel :engine strings.
+Falls back to (symbol-name sql-product) for unmapped products.")
+
+(defun dcl/claude-query-log--slugify (str)
+  "Slugify STR: downcase, replace spaces/underscores with hyphens,
+strip non-alphanumeric-non-hyphen chars, collapse consecutive hyphens."
+  (let ((s (downcase str)))
+    (setq s (replace-regexp-in-string "[_ ]+" "-" s))
+    (setq s (replace-regexp-in-string "[^a-z0-9-]" "" s))
+    (setq s (replace-regexp-in-string "-\\{2,\\}" "-" s))
+    (setq s (replace-regexp-in-string "^-\\|-$" "" s))
+    s))
+
+(defun dcl/claude-query-log--engine-for-product (product)
+  "Map a `sql-product' symbol to an org-babel :engine string."
+  (or (cdr (assq product dcl/claude-query-log-engine-alist))
+      (symbol-name product)))
+
+(defun dcl/claude-query-log-setup (topic conn-name)
+  "Set up a query log file for TOPIC, run against connection CONN-NAME.
+Prompts for both only when called interactively, so Claude can call it
+through emacsclient without blocking on the minibuffer.  CONN-NAME is
+added from ~/.pg_service.conf when it is not in `sql-connection-alist'.
+Returns the file path as a string.  Caches config in
+`dcl/claude-query-log--current-session'."
+  (interactive
+   (list (read-string "Query log topic: ")
+         (completing-read "SQL connection: "
+                          (mapcar #'car sql-connection-alist)
+                          nil t)))
+  (unless (assoc-string conn-name sql-connection-alist t)
+    (dcl/add-sql-connections-from-pg-service (list conn-name)))
+  (unless (assoc-string conn-name sql-connection-alist t)
+    (user-error "Unknown SQL connection: %s" conn-name))
+  (let* ((conn-entry (cdr (assoc-string conn-name sql-connection-alist t)))
+         (product (or (eval (cadr (assq 'sql-product conn-entry))) 'postgres))
+         (engine (dcl/claude-query-log--engine-for-product product))
+         (slug (dcl/claude-query-log--slugify topic))
+         (date-str (format-time-string "%Y-%m-%d"))
+         (filename (expand-file-name
+                    (format "%s-%s.org" date-str slug)
+                    dcl/claude-query-log-dir))
+         (new-file-p (not (file-exists-p filename))))
+    (when new-file-p
+      (make-directory (file-name-directory filename) t)
+      (with-temp-file filename
+        (insert (format "#+title: %s\n#+date: %s\n\n" topic date-str))))
+    (setq dcl/claude-query-log--current-session
+          (list :file filename
+                :connection conn-name
+                :engine engine))
+    (message "Query log: %s (connection: %s, engine: %s)" filename conn-name engine)
+    filename))
+
+(defun dcl/claude-query-log-current ()
+  "Return the current query log session config, or nil."
+  dcl/claude-query-log--current-session)
+
+(defun dcl/claude-query-log--humanize (name)
+  "Humanize a snake_case or kebab-case NAME into a Title Case heading."
+  (capitalize (replace-regexp-in-string "[-_]" " " name)))
+
+(defun dcl/claude-query-log--find-insertion-point ()
+  "Return the buffer position where a new query block should be inserted.
+This is before the first org heading (line matching `^\\*'),
+or after all `#+' directives and trailing blank lines if no headings exist."
+  (save-excursion
+    (goto-char (point-min))
+    (if (re-search-forward "^\\*" nil t)
+        (line-beginning-position)
+      ;; No headings: skip past #+directives and blank lines
+      (goto-char (point-min))
+      (while (and (not (eobp))
+                  (looking-at "^\\(#\\+\\|[[:space:]]*$\\)"))
+        (forward-line 1))
+      (point))))
+
+(defun dcl/claude-query-log--read-temp-file (path)
+  "Read contents of PATH, ensuring a trailing newline."
+  (with-temp-buffer
+    (insert-file-contents path)
+    (let ((s (buffer-string)))
+      (if (string-suffix-p "\n" s) s (concat s "\n")))))
+
+(defun dcl/claude-query-log--build-block (query-name description sql-temp-file &optional results-temp-file)
+  "Build an org query block string.
+QUERY-NAME is a snake_case identifier.  DESCRIPTION is a brief explanation.
+SQL-TEMP-FILE is the path to the SQL body.  Optional RESULTS-TEMP-FILE
+is the path to an org table of results."
+  (let* ((session (or (dcl/claude-query-log-current)
+                      (user-error "No query log session; call `dcl/claude-query-log-setup' first")))
+         (conn (plist-get session :connection))
+         (engine (plist-get session :engine))
+         (sql (dcl/claude-query-log--read-temp-file sql-temp-file))
+         (heading (dcl/claude-query-log--humanize query-name))
+         (block (concat "* " heading "\n\n"
+                        description "\n\n"
+                        "#+name: " query-name "\n"
+                        "#+header: :engine \"" engine "\"\n"
+                        "#+header: :dbconnection \"" conn "\"\n"
+                        "#+begin_src sql :tangle \"/tmp/" query-name ".sql\"\n"
+                        sql
+                        "#+end_src\n\n")))
+    (if results-temp-file
+        (let ((results (dcl/claude-query-log--read-temp-file results-temp-file)))
+          (concat block "#+RESULTS: " query-name "\n" results "\n"))
+      block)))
+
+(defun dcl/claude-query-log-append (query-name description sql-temp-file)
+  "Append a query block to the current query log file.
+QUERY-NAME is a snake_case identifier.
+DESCRIPTION is a brief explanation.
+SQL-TEMP-FILE is the path to a temp file containing the SQL body.
+Returns the log file path."
+  (let* ((session (or (dcl/claude-query-log-current)
+                      (user-error "No query log session; call `dcl/claude-query-log-setup' first")))
+         (file (plist-get session :file))
+         (block (dcl/claude-query-log--build-block query-name description sql-temp-file)))
+    (with-current-buffer (find-file-noselect file)
+      (goto-char (dcl/claude-query-log--find-insertion-point))
+      (insert block)
+      (save-buffer))
+    file))
+
+(defun dcl/claude-query-log-append-with-results (query-name description sql-temp-file results-temp-file)
+  "Like `dcl/claude-query-log-append' but also inserts a #+RESULTS block.
+RESULTS-TEMP-FILE is the path to a temp file containing an org table."
+  (let* ((session (or (dcl/claude-query-log-current)
+                      (user-error "No query log session; call `dcl/claude-query-log-setup' first")))
+         (file (plist-get session :file))
+         (block (dcl/claude-query-log--build-block query-name description sql-temp-file results-temp-file)))
+    (with-current-buffer (find-file-noselect file)
+      (goto-char (dcl/claude-query-log--find-insertion-point))
+      (insert block)
+      (save-buffer))
+    file))
 (evil-define-key 'normal global-map ";" 'evil-execute-in-god-state)
 (evil-define-key 'god global-map [escape] 'evil-god-state-bail)
 (evil-define-key 'hybrid global-map (kbd "C-M-:" ) 'evil-execute-in-god-state)
@@ -1057,6 +1545,12 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
 (defvar dcl-yas-snippets-dir (expand-file-name "yasnippets" "~/") "Personal yasnippets directory")
 (setq yas--default-user-snippets-dir dcl-yas-snippets-dir)
 (add-to-list 'yas-snippet-dirs dcl-yas-snippets-dir)
+(defun dcl/yas-timezone-names ()
+  "Return a list of IANA timezone names from the system zoneinfo database."
+  (split-string
+   (shell-command-to-string
+    "awk '/^[^#]/ {print $3}' /usr/share/zoneinfo/zone.tab")
+   "\n" t))
 ;; (add-hook 'yas-before-expand-snippet-hook 'evil-normal-state)
 (setq aya-persist-snippets-dir dcl-yas-snippets-dir)
 (let ((custom-yas-keymap (make-sparse-keymap)))
@@ -1221,6 +1715,190 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
 ;;   (direnv-mode))
 (use-package envrc
   :config (envrc-global-mode))
+(defun dcl/vagrant-dir ()
+  "Return the directory containing the nearest Vagrantfile, or nil."
+  (when-let ((dir (locate-dominating-file default-directory "Vagrantfile")))
+    (expand-file-name dir)))
+
+(defun dcl/vagrant-relative-path (&optional dir)
+  "Return the /vagrant/... equivalent of DIR (defaults to `default-directory').
+Returns nil if not inside a vagrant project."
+  (when-let ((vagrant-dir (dcl/vagrant-dir)))
+    (let ((rel (file-relative-name (or dir default-directory) vagrant-dir)))
+      (if (string= rel ".")
+          "/vagrant/"
+        (concat "/vagrant/" (file-name-as-directory rel))))))
+(with-eval-after-load 'envrc
+  (define-advice envrc-allow (:after () vagrant-direnv-sync)
+    "Sync direnv allow to vagrant container when applicable."
+    (condition-case-unless-debug err
+        (when-let ((env-dir (envrc--find-env-dir)))
+          (let ((default-directory env-dir))
+            (when-let ((vagrant-dir (dcl/vagrant-dir)))
+              (when (executable-find "vagrant")
+                (let* ((rel-path (dcl/vagrant-relative-path env-dir))
+                       (default-directory vagrant-dir))
+                  (start-process "vagrant-direnv-sync" nil
+                                 "vagrant" "ssh" "-c"
+                                 (format "cd %s && direnv allow"
+                                         (shell-quote-argument rel-path))))))))
+      (error (message "vagrant-direnv-sync: %s" (error-message-string err))))))
+(defvar dcl/vagrant-docker-container nil
+  "Control docker mode for vagrant shell commands.
+- nil: use `vagrant ssh' (default).
+- A string: use that container name directly.
+- t: prompt for a running container via `docker-container-read-name'.")
+
+(defvar dcl/vagrant-shell-backends
+  '(("eshell"     . dcl/vagrant-shell--eshell)
+    ("shell"      . dcl/vagrant-shell--shell)
+    ("vterm"      . dcl/vagrant-shell--vterm)
+    ("term"       . dcl/vagrant-shell--term)
+    ("multishell" . dcl/vagrant-shell--multishell))
+  "Alist of (NAME . FUNCTION) for vagrant shell backends.")
+
+(defun dcl/vagrant-shell--available-backends ()
+  "Return filtered alist of backends whose packages are available."
+  (seq-filter
+   (lambda (entry)
+     (pcase (car entry)
+       ("vterm" (featurep 'vterm))
+       ("multishell" (featurep 'multishell))
+       (_ t)))
+   dcl/vagrant-shell-backends))
+
+(defun dcl/vagrant-shell--docker-tramp-path (container rel-path)
+  "Return a TRAMP path for CONTAINER at REL-PATH."
+  (format "/docker:%s:%s" container rel-path))
+
+(defun dcl/vagrant-shell--resolve-container ()
+  "Return the docker container name to use, or nil.
+If `dcl/vagrant-docker-container' is t, prompt via `docker-container-read-name'.
+If it is a string, return it directly.  Otherwise return nil."
+  (pcase dcl/vagrant-docker-container
+    ('nil nil)
+    ('t (docker-container-read-name))
+    ((pred stringp) dcl/vagrant-docker-container)))
+
+(defun dcl/vagrant-shell--run (backend-name)
+  "Open a vagrant shell using BACKEND-NAME.
+When `dcl/vagrant-docker-container' is non-nil, eshell opens via
+TRAMP's docker method and terminal backends use `docker exec'
+instead of `vagrant ssh'."
+  (let ((vagrant-dir (dcl/vagrant-dir)))
+    (unless vagrant-dir
+      (user-error "Not in a vagrant project (no Vagrantfile found)"))
+    (let* ((rel-path (dcl/vagrant-relative-path))
+           (container (dcl/vagrant-shell--resolve-container))
+           (cmd (if container
+                    (format "docker exec -it %s bash -c \"cd %s && exec \\$SHELL -l\""
+                            (shell-quote-argument container)
+                            (shell-quote-argument rel-path))
+                  (format "vagrant ssh -- -t \"cd %s && exec \\$SHELL -l\""
+                          (shell-quote-argument rel-path))))
+           (backend-fn (alist-get backend-name dcl/vagrant-shell-backends
+                                  nil nil #'string=))
+           (default-directory vagrant-dir))
+      (unless backend-fn
+        (user-error "Unknown vagrant shell backend: %s" backend-name))
+      (if (and container (string= backend-name "eshell"))
+          (funcall backend-fn (dcl/vagrant-shell--docker-tramp-path container rel-path))
+        (funcall backend-fn cmd)))))
+(defun dcl/vagrant-shell--buffer-name (type)
+  "Return a buffer name like *vagrant-TYPE:project-name*."
+  (let ((project (file-name-nondirectory
+                  (directory-file-name (dcl/vagrant-dir)))))
+    (format "*vagrant-%s:%s*" type project)))
+
+(defun dcl/vagrant-shell--shell (cmd)
+  "Open a `shell' buffer running CMD in the vagrant container."
+  (let ((buf (dcl/vagrant-shell--buffer-name "shell")))
+    (when (and (get-buffer buf) (not (get-buffer-process buf)))
+      (kill-buffer buf))
+    (shell buf)
+    (comint-send-string (get-buffer-process buf) (concat cmd "\n"))))
+
+(defun dcl/vagrant-shell--term (cmd)
+  "Open an `ansi-term' running CMD in the vagrant container."
+  (let* ((term-name (dcl/vagrant-shell--buffer-name "term"))
+         (buf (ansi-term "/bin/sh" term-name)))
+    (with-current-buffer buf
+      (term-send-raw-string (concat cmd "\n")))))
+
+(defun dcl/vagrant-shell--eshell (cmd-or-path)
+  "Open an `eshell' buffer.
+When `dcl/vagrant-docker-container' is set, CMD-OR-PATH is a TRAMP
+docker path used as `default-directory'; otherwise it is a shell
+command to execute."
+  (let ((eshell-buffer-name (dcl/vagrant-shell--buffer-name "eshell")))
+    (if dcl/vagrant-docker-container
+        (let ((default-directory cmd-or-path))
+          (eshell))
+      (eshell)
+      (goto-char (point-max))
+      (eshell-kill-input)
+      (insert cmd-or-path)
+      (eshell-send-input))))
+
+(defun dcl/vagrant-shell--vterm (cmd)
+  "Open a `vterm' buffer running CMD in the vagrant container."
+  (let ((vterm-buffer-name (dcl/vagrant-shell--buffer-name "vterm")))
+    (vterm)
+    (vterm-send-string cmd)
+    (vterm-send-return)))
+
+(defun dcl/vagrant-shell--multishell (cmd)
+  "Open a shell via `multishell' running CMD in the vagrant container."
+  (let* ((name (dcl/vagrant-shell--buffer-name "multishell")))
+    (multishell-pop-to-shell nil name)
+    (when-let ((proc (get-buffer-process (current-buffer))))
+      (comint-send-string proc (concat cmd "\n")))))
+(defun dcl/vagrant-shell-menu ()
+  "Show a menu to select a vagrant shell backend."
+  (interactive)
+  (unless (dcl/vagrant-dir)
+    (user-error "Not in a vagrant project (no Vagrantfile found)"))
+  (if (featurep 'transient)
+      (call-interactively #'dcl/vagrant-shell-transient)
+    (dcl/vagrant-shell--completing-read)))
+
+(defun dcl/vagrant-shell--completing-read ()
+  "Prompt for a vagrant shell backend via `completing-read'."
+  (let* ((backends (dcl/vagrant-shell--available-backends))
+         (choice (completing-read "Vagrant shell backend: "
+                                  (mapcar #'car backends) nil t)))
+    (dcl/vagrant-shell--run choice)))
+
+(defun dcl/vagrant-shell-eshell () (interactive) (dcl/vagrant-shell--run "eshell"))
+(defun dcl/vagrant-shell-shell () (interactive) (dcl/vagrant-shell--run "shell"))
+(defun dcl/vagrant-shell-term () (interactive) (dcl/vagrant-shell--run "term"))
+(defun dcl/vagrant-shell-vterm () (interactive) (dcl/vagrant-shell--run "vterm"))
+(defun dcl/vagrant-shell-multishell () (interactive) (dcl/vagrant-shell--run "multishell"))
+
+(with-eval-after-load 'transient
+  (transient-define-prefix dcl/vagrant-shell-transient ()
+    "Open a terminal inside the vagrant container."
+    ["Vagrant Shell"
+     ("e" "eshell" dcl/vagrant-shell-eshell)
+     ("s" "shell" dcl/vagrant-shell-shell)
+     ("t" "term" dcl/vagrant-shell-term)]
+    ["Optional"
+     ("v" "vterm" dcl/vagrant-shell-vterm :if (lambda () (featurep 'vterm)))
+     ("m" "multishell" dcl/vagrant-shell-multishell :if (lambda () (featurep 'multishell)))]))
+(defun dcl/vagrant-copy-path ()
+  "Copy the /vagrant/... equivalent of `default-directory' to the kill ring."
+  (interactive)
+  (if-let ((path (dcl/vagrant-relative-path)))
+      (progn
+        (kill-new path)
+        (message "Copied: %s" path))
+    (user-error "Not in a vagrant project (no Vagrantfile found)")))
+(defvar dcl/vagrant-keymap (make-sparse-keymap)
+  "Keymap for vagrant commands under SPC o V.")
+(define-key dcl/vagrant-keymap "s" #'dcl/vagrant-shell-menu)
+(define-key dcl/vagrant-keymap "y" #'dcl/vagrant-copy-path)
+(evil-leader/set-key "o V" dcl/vagrant-keymap)
+(spacemacs/declare-prefix "o V" "vagrant")
 (when (memq window-system '(mac ns x))
   (exec-path-from-shell-initialize))
 (defun helm-comint-input-ring-action (candidate)
@@ -1238,13 +1916,12 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
   (setq gif-screencast-capture-format "ppm")) ;; Optional: Required to crop captured images.
 ;; (add-to-list 'custom-theme-load-path "~/.emacs.d/straight/repos/cyberpunk-2019/")
 (add-to-list 'custom-theme-load-path "~/.emacs.d/straight/repos/Emacs-Tron-Legacy-Theme/")
-(push
- '("DEPRECATED" . "#cc9393")
- hl-todo-keyword-faces)
-
-(push
- '("LLM"   . "#1BCF66")
- hl-todo-keyword-faces)
+(let ((warning-color "#d0bf8f"))
+  (dolist (keyword-face `(("DEPRECATED" . "#cc9393")
+                          ("LLM"   . "#1BCF66")
+                          ("graphql-helper-check" . ,warning-color)
+                          ("rubocop:disable" . ,warning-color)))
+    (push keyword-face hl-todo-keyword-faces)))
 (with-eval-after-load 'time
   (setq display-time-world-list (append zoneinfo-style-world-list '(("Etc/GMT0" "UTC")))))
 (setq wakatime-api-key (getenv "WAKATIME_API_KEY"))
@@ -1339,6 +2016,8 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
         org-roam-ui-update-on-save t
         org-roam-ui-open-on-start t))
 (spacemacs/declare-prefix "o l" "LLM")
+
+(defvar llm-agent-keymap (make-sparse-keymap) "Keymap for custom LLM-related commands.")
 (autoload 'gptel-context-add "gptel-context")
 (let ((gpt-keymap (make-sparse-keymap)))
   ;; (define-key gpt-keymap "c" 'chat)
@@ -1417,32 +2096,32 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
   gptel-default-mode 'org-mode
   gptel-track-media t
   gptel-model 'claude-3-5-sonnet-20240620
-  gptel-proxy "localhost:8090"
+  gptel-proxy "localhost:8091"
   gptel-backend dcl/gptel-sonnet-3-5)
 
 (setq
   gptel-backend dcl/gptel-openrouter
   gptel-cache t
-  gptel-proxy "localhost:8090"
+  gptel-proxy "localhost:8091"
   gptel-model 'google/gemini-2.5-pro-exp-03-25:free)
 
 (setq
  gptel-backend dcl/gptel-gemini
  gptel-cache t
- gptel-proxy "localhost:8090"
+ gptel-proxy "localhost:8091"
  gptel-model 'gemini-2.5-pro-exp-03-25)
 
 (setq
  gptel-backend dcl/gptel-sonnet-thinking
  gptel-cache t
- gptel-proxy "localhost:8090"
+ gptel-proxy "localhost:8091"
  gptel-model 'claude-3-7-sonnet-20250219)
 
 (setq
  gptel-default-mode 'org-mode
  gptel-track-media t
  gptel-model 'gpt-5-nano
- gptel-proxy "localhost:8090"
+ gptel-proxy "localhost:8091"
  gptel-backend gptel--openai)
 (defun gptel-without-purpose-mode (orig-gptel &rest args)
   "Disable purpose-mode when calling gptel."
@@ -1666,7 +2345,7 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
             :rev :newest
             :branch "main")
   :config
-  (add-hook 'prog-mode-hook 'copilot-mode))
+  (remove-hook 'prog-mode-hook 'copilot-mode))
 
 (define-key evil-insert-state-map (kbd "C-<tab>") 'copilot-accept-completion-by-word)
 (define-key evil-insert-state-map (kbd "C-TAB") 'copilot-accept-completion-by-word)
@@ -1801,6 +2480,7 @@ _u_pdate
     (setq codeium/document/text 'my-codeium/document/text)
     (setq codeium/document/cursor_offset 'my-codeium/document/cursor_offset))
 (use-package casual
+  :after calc
   :ensure t
   :bind (:map calc-mode-map ("C-o" . 'casual-main-menu)))
 (require 'session)
@@ -1901,6 +2581,7 @@ _u_pdate
             (save-buffer)))))))
 
 (use-package claude-code
+  :after monet
   :ensure t
   ;; :vc (:url "https://github.com/stevemolitor/claude-code.el" :rev :newest)
   :straight (:type git :host github :repo "stevemolitor/claude-code.el" :branch "main"
@@ -1910,8 +2591,10 @@ _u_pdate
   :hook ((claude-code--start . sm-setup-claude-faces)
          (claude-code-event . my-claude-post-tool-use-cleanup)
          (claude-code-event . my-claude-message-listener))
-  :init (evil-leader/set-key "o l m" 'claude-code-transient)
+  :init (evil-leader/set-key "o l c" 'claude-code-transient)
   (setq claude-code-notification-function #'my-claude-notify-with-sound)
+  ;; claude-session: Org links that resume sessions; register them whenever Org loads.
+  (with-eval-after-load 'ol (require 'claude-code-org))
   :config
   (add-hook 'claude-code-process-environment-functions #'monet-start-server-function)
   (monet-mode 1)
@@ -1921,6 +2604,16 @@ _u_pdate
   :custom (monet-diff-tool #'monet-ediff-tool)
           (monet-diff-cleanup-tool #'monet-ediff-cleanup-tool))
   ;; :vc (:url "https://github.com/stevemolitor/monet" :rev :newest)
+;; (use-package claude-code-extras
+;;   :straight (:type git :host github :repo "lsy83971/claude-code-emacs")
+;;   :ensure t
+;;   :after claude-code
+;;   :config
+;;   (claude-code-extras-mode 1)
+;;   ;; Optional: customize settings before enabling the mode
+;;   ;; (setq claude-code-terminal-backend 'vterm)
+;;   ;; Bind the manager dashboard
+;;   (define-key claude-code-command-map (kbd "L") #'claude-code-extras-manager))
 (use-package claude-code-ide
   :straight (:type git :host github :repo "manzaltu/claude-code-ide.el")
   :init (evil-leader/set-key "o k" 'claude-code-ide-menu)
@@ -1958,12 +2651,187 @@ _u_pdate
   :custom
   (claudemacs-prefer-projectile-root t)
   (claudemacs-m-return-is-submit t))
+(use-package agent-shell
+  :ensure t
+  :ensure-system-package
+  ;; Add agent installation configs here
+  ((claude . "brew install claude-code")
+   (claude-agent-acp . "npm install -g @agentclientprotocol/claude-agent-acp")
+   (codex . "brew install codex")
+   (codex-acp . "npm install -g @zed-industries/codex-acp"))
+  :init (let ((agent-shell-dcl-map (make-sparse-keymap)))
+          (define-key agent-shell-dcl-map "r" 'agent-shell-send-region-to)
+          (define-key agent-shell-dcl-map "t" 'agent-shell-open-transcript)
+          (evil-leader/set-key "o l g" agent-shell-dcl-map)
+          (spacemacs/declare-prefix "o l g" "agent-shell"))
+  :custom
+  (agent-shell-omp-acp-command '("omp" "--auto-approve" "acp"))
+  (agent-shell-prefer-viewport-interaction t)
+  (agent-shell-show-cost-indicator t)
+  ;; (agent-shell-anthropic-claude-environment
+  ;;       (agent-shell-make-environment-variables
+  ;;         "CLAUDE_CODE_ACTION" "bypassPermissions"))
+  (agent-shell-mcp-servers       '(((name . "sentry")
+                                    (command . "npx")
+                                    (args . ("-y" "mcp-remote@latest" "https://mcp.sentry.dev/mcp")))
+                                   ((name . "circleci")
+                                    (command . "npx")
+                                    (args . ("-y" "@circleci/mcp-server-circleci@latest"))
+                                    (env . (((name . "CIRCLECI_TOKEN")
+                                             (value . (lambda ()
+                                                        (require 'auth-source)
+                                                        (auth-source-pick-first-password
+                                                         :host "circleci.com")))))))
+                                   ((name . "airtable")
+                                    (type . "http")
+                                    (url . "https://mcp.airtable.com/mcp")
+                                    (headers . (((name . "Authorization")
+                                                 (value . (lambda ()
+                                                            (concat "Bearer "
+                                                                    (auth-source-pick-first-password
+                                                                     :host "airtable.com"))))))))
+                                   ((name . "heroku")
+                                    (command . "heroku")
+                                    (args . ("mcp:start")))
+                                   ((name . "netlify")
+                                    (command . "npx")
+                                    (args . ("-y" "@netlify/mcp")))
+                                   ;; (command . "npx")
+                                   ;; (args . ("-y" "@heroku/mcp-server"))
+                                   ;; (env . (((name . "HEROKU_API_KEY")
+                                   ;;          (value . (lambda ()
+                                   ;;                     (require 'auth-source)
+                                   ;;                     (auth-source-pick-first-password :host "heroku.com" :user "mcpserver"))))))
+
+
+                                   ((name . "notion")
+                                    (command . "npx")
+                                    (args . ("-y" "mcp-remote@latest" "https://mcp.notion.com/mcp")))
+                                   ((name . "chrome-devtools")
+                                    (command . "npx")
+                                    (args . ("chrome-devtools-mcp@latest"))
+                                    (env . ()))
+                                   ((name . "logrocket")
+                                    (command . "npx")
+                                    (args . ("-y" "mcp-remote@latest" "https://mcp.logrocket.com/mcp")))))
+  :config
+  ;; Evil state-specific RET behavior: insert mode = newline, normal mode = send
+  (evil-define-key 'insert agent-shell-mode-map (kbd "RET") #'newline)
+  (evil-define-key 'normal agent-shell-mode-map (kbd "RET") #'comint-send-input)
+
+  ;; Configure *agent-shell-diff* buffers to start in Emacs state
+  (add-hook 'diff-mode-hook
+            (lambda ()
+              (when (string-match-p "\\*agent-shell-diff\\*" (buffer-name))
+                (evil-emacs-state))))
+  (evilified-state-evilify-map agent-shell-viewport-view-mode-map :mode agent-shell-viewport-view-mode)
+
+  ;; Redirect .agent-shell/ data for projects under a configured
+  ;; directory to a separate transcripts directory.
+  (defcustom dcl/agent-shell-projects-dir (expand-file-name "~/Projects/")
+    "Root directory whose projects get transcript redirection."
+    :type 'directory
+    :group 'agent-shell)
+
+  (defcustom dcl/agent-shell-transcripts-dir (expand-file-name "~/Projects/homeroom-transcripts/")
+    "Directory where redirected .agent-shell/ data is stored."
+    :type 'directory
+    :group 'agent-shell)
+
+  (defun dcl/agent-shell-dot-subdir-redirected (subdir)
+    "Resolve agent-shell SUBDIR, redirecting projects to `dcl/agent-shell-transcripts-dir'."
+    (let ((cwd (agent-shell-cwd)))
+      (if (string-prefix-p dcl/agent-shell-projects-dir cwd)
+          (let ((project-name (file-name-nondirectory (directory-file-name cwd))))
+            (expand-file-name (file-name-concat project-name ".agent-shell" subdir)
+                              dcl/agent-shell-transcripts-dir))
+        (agent-shell--dot-subdir-in-repo subdir))))
+
+  (setopt agent-shell-dot-subdir-function #'dcl/agent-shell-dot-subdir-redirected))
+;; :config
+;; ;; For login-based authentication (default):
+;; (setq agent-shell-anthropic-authentication
+;;       (agent-shell-anthropic-make-authentication :login t))
+;; (setq agent-shell-openai-authentication
+;;       (agent-shell-openai-make-authentication :login t)))
+(use-package agent-review
+  :straight (:type git :host github :repo "nineluj/agent-review"))
+(use-package knockknock
+  :straight (:host github :repo "konrad1977/knockknock"))
+(use-package agent-shell-attention
+  :straight (:host github :repo "ultronozm/agent-shell-attention.el")
+  :after agent-shell
+  ;; :demand
+  ;; :bind (("C-z a" . agent-shell-attention-jump))
+  :config
+  (require 'knockknock)
+  (setopt agent-shell-attention-notify-function
+          (lambda (_buffer title body)
+            (knockknock-notify
+            :title title
+            :message body
+            :icon "nf-cod-bot"
+            :duration 5)))
+  (setopt agent-shell-attention-render-function
+          #'agent-shell-attention-render-active)
+  (setopt agent-shell-attention-indicator-location 'global-mode-string)
+  (agent-shell-attention-mode))
+(use-package agent-shell-bookmark
+  :straight (:host github :repo "dcluna/agent-shell-bookmark")
+  :after agent-shell)
+(use-package agent-shell-manager
+     :straight (:host github :repo "jethrokuan/agent-shell-manager")
+     :config (evilified-state-evilify-map agent-shell-manager-mode-map :mode agent-shell-manager-mode))
+
+(define-key llm-agent-keymap "t" #'agent-shell-manager-toggle)
+(use-package meta-agent-shell
+  :straight (:host github :repo "ElleNajt/meta-agent-shell" :files ("*"))
+  :after agent-shell
+  :config
+  (setq meta-agent-shell-heartbeat-file "~/heartbeat.org")
+  (setq meta-agent-shell-start-function #'agent-shell)  ; or your custom start function
+
+  (let ((meta-agent-keymap (make-sparse-keymap)))
+    (define-key llm-agent-keymap "m" #'meta-agent-shell-start)
+    (define-key llm-agent-keymap "d" #'meta-agent-shell-jump-to-dispatcher)
+    (define-key llm-agent-keymap "h" #'meta-agent-shell-heartbeat-start)
+    (define-key llm-agent-keymap "H" #'meta-agent-shell-heartbeat-stop)
+    (define-key llm-agent-keymap "s" #'meta-agent-shell-heartbeat-send-now)
+    (define-key llm-agent-keymap "!" #'meta-agent-shell-big-red-button)
+    (evil-leader/set-key "o l m" llm-agent-keymap)
+    (spacemacs/declare-prefix "o l m" "meta-agent")))
+(use-package agent-recall
+  :straight (:host github :repo "Marx-A00/agent-recall")
+  :after agent-shell
+  :config
+  (setq agent-recall-search-paths '("~/Projects/homeroom-transcripts"))
+  (setq agent-recall-search-function 'counsel-rg)
+  (add-hook 'agent-shell-mode-hook #'agent-recall-track-sessions)
+  (setq agent-recall-browse-sort 'modified-desc)
+  (setq agent-shell-prefer-session-resume nil) ;; this comes from agent-shell, not agent-recall
+  (setq agent-recall-index-file "~/Projects/homeroom-transcripts/agent-recall/index.el")
+  (global-agent-recall-transcript-mode 1))
+(use-package agent-shell-macext
+  :vc (:url "https://github.com/cxa/agent-shell-macext")
+  :hook (agent-shell-mode . agent-shell-macext-setup)
+  :custom
+  (agent-shell-macext-file-copy-policy 'auto)    ; auto, always-copy, always-original
+  (agent-shell-macext-notifications t)           ; enable native notifications
+  (agent-shell-macext-notify-current-buffer nil)) ; nil = suppress when shell/viewport is current and Emacs is focused
+
+(use-package pi-coding-agent
+  :custom (pi-coding-agent-executable "omp")
+          (pi-coding-agent-project-trust-policy 'default))
+(use-package codex-ide
+  :straight (:type git :host github :repo "dgillis/emacs-codex-ide")
+  :init (evil-leader/set-key "o l x" 'codex-ide-menu)
+  :bind ("C-c C-;" . codex-ide-menu))
 (use-package ai-code
   :ensure t
   :bind (("C-c m" . ai-code-menu))
   :init (evil-leader/set-key "o l a" 'ai-code-menu)
   :config
-  (ai-code-set-backend 'claude-code)
+  (ai-code-set-backend 'agent-shell)
   (setq ai-code-backends-infra-terminal-backend 'eat) ;; config for native CLI backends. for external backends such as agent-shell, claude-code-ide.el and claude-code.el, please check their own config
   ;; Optional: Enable @ file completion in comments and AI sessions
   (ai-code-prompt-filepath-completion-mode 1)
@@ -1974,10 +2842,30 @@ _u_pdate
   ;; Optional: Set up Magit integration for AI commands in Magit popups
   (with-eval-after-load 'magit
     (ai-code-magit-setup-transients)))
+(use-package hutch
+  :straight (hutch :host github :repo "adjaecent/magit-hutch")
+  :after magit
+  :config
+  (setq hutch-backend
+        (gptel-make-openai-oauth "OpenAI" :models (list "gpt-6-sol")))
+  (setq hutch-enabled-tools '(read-file search-codebase surrounding-context))
+  (hutch-add-review-binding))
+(defun dotfiles/home-manager-switch ()
+  "Run home-manager switch using the current system flake from the dotfiles directory."
+  (interactive)
+  (let ((default-directory "~/ghq/github.com/dcluna/dotfiles/")
+        (flake-target (pcase system-type
+                        ('darwin "dcluna-mac")
+                        ('gnu/linux "dcluna-linux")
+                        (_ (user-error "Unsupported system type: %s" system-type)))))
+    (async-shell-command (format "home-manager switch --flake ./nix#%s -b backup" flake-target)
+                         "*home-manager-switch*" "*home-manager-switch-errors*")))
+
+(evil-leader/set-key "ohs" 'dotfiles/home-manager-switch)
 (use-package just-mode :ensure t)
 (use-package justl
   :straight (justl :fetcher github :repo "psibi/justl.el")
-  :config (spacemacs/set-leader-keys "oj" 'justl)
+  :config (spacemacs/set-leader-keys "oJ" 'justl)
           (evilified-state-evilify-map justl-mode-map :mode justl-mode)
   :ensure t)
 ;; :custom
@@ -2011,12 +2899,149 @@ _u_pdate
    :defer t
    :ensure t
    :init (difftastic-bindings-mode))
+;; (use-package magit-difftastic
+;;   :straight (:host github :repo "rschmukler/magit-difftastic")
+;;   :after magit
+;;   :config
+;;   (magit-difftastic-mode +1))
+(use-package majutsu
+  :straight (:host github :repo "0WD0/majutsu")
+  :config
+  (let ((jj-keymap (make-sparse-keymap)))
+    (define-key jj-keymap "s" 'majutsu)
+    (define-key jj-keymap "c" 'majutsu-row-copy-field)
+    (evil-leader/set-key (kbd "o j") jj-keymap)
+    ;; (spacemacs/set-leader-keys "oj" jj-keymap)
+    ;; (evil-leader/set-key (kbd "oj") jj-keymap)
+    (spacemacs/declare-prefix "o j" "jujutsu"))
+  ;; orgit-style org links (majutsu:, majutsu-rev:), see elisp/majutsu-org.el
+  (with-eval-after-load 'org
+    (require 'majutsu-org nil t)))
+(with-eval-after-load 'majutsu-workspace
+  (defun my/majutsu-workspace-open (name)
+    "Open a majutsu log buffer in the root of workspace NAME."
+    (interactive
+     (list (or (majutsu-workspace--section-name)
+               (majutsu-workspace--prompt-name "Workspace: "))))
+    (majutsu-log (majutsu-workspace--read-root name)))
+
+  (transient-append-suffix 'majutsu-workspace "v"
+    '("o" "Open in new buffer" my/majutsu-workspace-open)))
+(use-package magit-auto-detach
+  :after magit)
+(use-package comment-dwim-2
+  :ensure t
+  :bind
+  ("M-;" . comment-dwim-2))
 (use-package lsp-tailwindcss
  :after lsp-mode
  :init (setq lsp-tailwindcss-experimental-class-regex ["tw`([^`]*)" "tw=\"([^\"]*)" "tw={\"([^\"}]*)" "tw\\.\\w+`([^`]*)" "tw\\(.*?\\)`([^`]*)"])
        (setq lsp-tailwindcss-add-on-mode t)
  :config (setq lsp-tailwindcss-major-modes '(haml-mode rjsx-mode web-mode html-mode css-mode typescript-mode typescript-tsx-mode tsx-ts-mode))
          (add-hook 'before-save-hook 'lsp-tailwindcss-rustywind-before-save))
+(defvar dcl/ediff-scripts-map (make-sparse-keymap "Ediff scripts")
+  "Prefix keymap for custom ediff resolve scripts.")
+
+(defvar dcl/resolve-migrations-script
+  (expand-file-name (format "%s/scripts/resolve_schema_migrations.rb" (getenv "DOTFILES_DIR")))
+  "Path to the resolve_schema_migrations.rb script.")
+
+(defun dcl/ediff--project-root-from-buffer (buffer)
+  "Get the project root from BUFFER via projectile."
+  (with-current-buffer buffer
+    (projectile-project-root)))
+
+(defun dcl/resolve-migrations--run (input project-root)
+  "Pipe INPUT through resolve_schema_migrations.rb for PROJECT-ROOT.
+Returns the script output as a string."
+  (let ((resolved (with-temp-buffer
+                    (insert input)
+                    (call-process-region
+                     (point-min) (point-max)
+                     "ruby" t t nil
+                     dcl/resolve-migrations-script
+                     (expand-file-name project-root))
+                    (string-trim (buffer-string)))))
+    (when (string-empty-p resolved)
+      (user-error "resolve_schema_migrations.rb produced no output"))
+    resolved))
+
+(defun dcl/resolve-migrations--display (resolved)
+  "Show RESOLVED output in *migration-resolve* buffer."
+  (let ((review-buf (get-buffer-create "*migration-resolve*")))
+    (with-current-buffer review-buf
+      (erase-buffer)
+      (insert resolved)
+      (goto-char (point-min)))
+    (display-buffer review-buf)
+    (message "Resolved migrations shown in *migration-resolve*. Copy what you need.")))
+
+(defun dcl/ediff-resolve-schema-migrations ()
+  "Merge schema_migrations from current ediff diff region and show in *migration-resolve*."
+  (interactive)
+  (let* ((diff-num ediff-current-difference)
+         (region-a (ediff-get-region-contents diff-num 'A ediff-control-buffer))
+         (region-b (ediff-get-region-contents diff-num 'B ediff-control-buffer))
+         (buf-a (ediff-get-buffer 'A))
+         (buf-b (ediff-get-buffer 'B))
+         (project-root (or (dcl/ediff--project-root-from-buffer buf-a)
+                           (dcl/ediff--project-root-from-buffer buf-b)
+                           default-directory))
+         (combined (concat region-a "\n" region-b)))
+    (when (string-empty-p (string-trim combined))
+      (user-error "Current diff region is empty"))
+    (dcl/resolve-migrations--display
+     (dcl/resolve-migrations--run combined project-root))))
+
+(defun dcl/resolve-schema-migrations-region (beg end)
+  "Run resolve_schema_migrations.rb on the active region and show in *migration-resolve*."
+  (interactive "r")
+  (let ((input (buffer-substring-no-properties beg end))
+        (project-root (projectile-project-root)))
+    (dcl/resolve-migrations--display
+     (dcl/resolve-migrations--run input project-root))))
+
+(define-key dcl/ediff-scripts-map (kbd "m") #'dcl/ediff-resolve-schema-migrations)
+
+(defun dcl/ediff-setup-scripts-keymap ()
+  "Bind @ to the custom ediff scripts prefix map and show in help."
+  (define-key ediff-mode-map (kbd "@") dcl/ediff-scripts-map)
+  (setq ediff-long-help-message-tail
+        "\nCustom Scripts (@ prefix):\n  @ m  resolve schema_migrations\n"))
+
+(add-hook 'ediff-startup-hook #'dcl/ediff-setup-scripts-keymap)
+(use-package atomic-chrome
+  :straight (:host github :repo "KarimAziev/atomic-chrome")
+  :defer t
+  :commands (atomic-chrome-start-server)
+  :config
+  (setq-default atomic-chrome-buffer-open-style 'split)
+  (setq-default atomic-chrome-url-major-mode-alist
+                '(("github\\.com" . gfm-mode)
+                  ("reddit\\.com" . markdown-mode)))
+  (atomic-chrome-start-server))
+(use-package helpful
+  :config
+  (setq-default counsel-describe-function-function #'helpful-callable)
+  (setq-default counsel-describe-variable-function #'helpful-variable))
+(use-package tla-ts-mode
+  :mode "\\.tla\\'"
+  :ensure t
+  :straight (tla-ts-mode :host github :repo "Davidbrcz/tla-ts-mode")
+  :config
+  ; The grammar is called tlaplus, but the mode is called tla
+  (setq treesit-load-name-override-list '((tla "libtree-sitter-tlaplus" "tree_sitter_tlaplus"))))
+(use-package age
+  :ensure t
+  :straight t
+  :demand t
+  :config
+  ;; age.el runs rage without a terminal, so pinentry-curses can't prompt.
+  (setenv "PINENTRY_PROGRAM" "pinentry-mac")
+  (age-file-enable))
+(use-package taxy
+  :straight (:type git :host github :repo "alphapapa/taxy.el")
+  :ensure t)
 (add-to-list 'load-path "/usr/local/Cellar/mdk/1.3.0/share/mdk/")
 
 (autoload 'mixal-mode "mixal-mode" t)
@@ -2025,3 +3050,4 @@ _u_pdate
 (autoload 'mixvm "mixvm" "mixvm/gud interaction" t)
 
 ;; genome-related stuff. I added it inside this function because spacemacs doesn't like literate files too much.
+

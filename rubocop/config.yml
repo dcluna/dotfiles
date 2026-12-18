@@ -1,0 +1,112 @@
+inherit_from:
+  - config.local.yml
+
+plugins:
+  - rubocop-rails
+
+AllCops:
+  NewCops: disable
+  DisabledByDefault: true
+
+# My custom cop configuration
+Layout/DotPosition:
+  Enabled: true
+  EnforcedStyle: trailing
+  Exclude:
+    - "spec/**/*_spec.rb"
+
+Style/BlockDelimiters:
+  Enabled: true
+  Exclude:
+    - "spec/**/*_spec.rb"
+
+Naming/MemoizedInstanceVariableName:
+  Enabled: true
+
+CustomCops/NoComplexInitializeAssignment:
+  Enabled: true
+  Methods:
+    - initialize
+    - perform
+  Include:
+    - "app/**/*.rb"
+
+CustomCops/NoIvarOutsideEntryMethod:
+  Enabled: true
+  EntryMethods:
+    - initialize
+    - perform
+  Include:
+    - "app/**/*.rb"
+
+CustomCops/RequirePaperTrailRequestBlock:
+  Enabled: true
+  Include:
+    - "app/**/*.rb"
+    - "lib/**/*.rb"
+
+CustomCops/RescueRequiresReraise:
+  Enabled: true
+  RaiseGuard: "TestOnlyBehavior.raise_errors?"
+  Include:
+    - "app/**/*.rb"
+
+CustomCops/NoInstanceVariableGetSet:
+  Enabled: true
+
+CustomCops/PreferTravelToBlock:
+  Enabled: true
+
+CustomCops/PreferWithVersioning:
+  Enabled: true
+  Include:
+    - "spec/**/*_spec.rb"
+
+CustomCops/NoSetupInExample:
+  Enabled: true
+  Include:
+    - "spec/**/*_spec.rb"
+
+Layout/SpaceInsideHashLiteralBraces:
+  Enabled: true
+  EnforcedStyle: space
+
+Layout/SpaceInsideBlockBraces:
+  Enabled: true
+  EnforcedStyle: space
+
+Layout/SpaceBeforeBlockBraces:
+  Enabled: true
+  EnforcedStyle: space
+
+CustomCops/NoDirectRecordMutation:
+  Enabled: true
+  AllowedReceivers: []
+  Include:
+    - "spec/**/*_spec.rb"
+
+CustomCops/NoComputedExpectedValue:
+  Enabled: true
+  Include:
+    - "spec/**/*_spec.rb"
+
+CustomCops/NoDirectFactoryCreate:
+  Enabled: true
+  AllowedFactories:
+    - domain_auth
+    - user
+    - site
+    - student
+    - company
+    - teacher
+    - bb_parent
+    - bb_student
+    - bb_emergency_contact
+    - bb_relationship
+    - oauth_credential
+  Include:
+    - "spec/**/*_spec.rb"
+
+Rails/Output:
+  Enabled: true
+# End of my custom cop configuration

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Run lefthook's pre-commit hooks (lefthook.yml + homeroom/lefthook-local.yml) on
+# the files the working-copy change touches. jj never runs git hooks, so run this
+# before `jj commit`.
+#
+# Usage: jj-precommit [lefthook run options...]   e.g. --command rubocop
+# Run from a workspace, or as `jj precommit` (jj util exec alias).
+set -euo pipefail
+
+cd "${JJ_WORKSPACE_ROOT:-$(jj workspace root)}"
+[ -n "$(jj diff --name-only)" ] || { echo "jj-precommit: no changes in @" >&2; exit 0; }
+# NUL-separated, or lefthook reads the list as one path. Deleted files are
+# left out, as lefthook does for {staged_files}.
+jj diff --name-only | while read -r f; do [ -e "$f" ] && printf '%s\0' "$f"; done \
+  | direnv exec . lefthook run pre-commit --files-from-stdin "$@"

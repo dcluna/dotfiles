@@ -1,0 +1,309 @@
+colors: false
+no_tty: true
+
+glob_matcher: doublestar
+
+pre-commit:
+  parallel: true
+  commands:
+    prettier:
+      tags:
+        - formatting
+        - style
+      glob: "**/*.{ts,tsx,js,jsx,json,gql,graphql}"
+      exclude:
+        - 'src/app2/api/graphql.ts'
+        - 'src/app2/api/type-metadata.ts'
+        - '**/generated/*.generated.tsx'
+        - '**/generated/*.generated.ts'
+        - '**/generated/index.ts'
+        - 'src/app2/api/account/clientVersion.ts'
+      skip:
+        - merge
+        - rebase
+      env:
+        PAGER: "/bin/cat"
+        GIT_PAGER: "/bin/cat"
+        NO_COLOR: "1"
+      run: mise exec node@latest -- prettier --no-color --check {staged_files}
+
+    oxlint:
+      tags:
+        - linting
+        - code-quality
+      glob: "**/*.{ts,tsx,js,jsx}"
+      exclude:
+        - 'src/app2/api/graphql.ts'
+        - 'src/app2/api/type-metadata.ts'
+        - '**/generated/*.generated.tsx'
+        - '**/generated/*.generated.ts'
+        - '**/generated/index.ts'
+        - 'src/app2/api/account/clientVersion.ts'
+      skip:
+        - merge
+        - rebase
+      run: mise exec node@latest -- oxlint --deny no-unused-vars {staged_files}
+
+    eslint:
+      tags:
+        - formatting
+        - style
+      glob: "**/*.{ts,tsx,js,jsx,json,gql,graphql}"
+      exclude:
+        - 'src/app2/api/graphql.ts'
+        - 'src/app2/api/type-metadata\.ts'
+        - '**/generated/**/*.generated.tsx'
+        - '**/generated/**/*.generated.ts'
+        - '**/generated/index.ts'
+        - 'src/app2/api/account/clientVersion.ts'
+      skip:
+        - merge
+        - rebase
+      env:
+        PAGER: "/bin/cat"
+        GIT_PAGER: "/bin/cat"
+        NO_COLOR: "1"
+      run: mise exec -- yarn run eslint-baseline {staged_files}
+
+    mutation-shield:
+      tags:
+        - linting
+        - code-quality
+      glob: "**/*.{ts,tsx}"
+      exclude:
+        - '**/generated/*.generated.tsx'
+        - '**/generated/*.generated.ts'
+        - '**/generated/index.ts'
+      skip:
+        - merge
+        - rebase
+      env:
+        NO_COLOR: "1"
+      run: mise exec node@latest -- npx --yes eslint --no-warn-ignored --config $DOTFILES_DIR/homeroom/eslint-rules/mutation-shield.config.cjs {staged_files}
+
+    mutation-error-handler:
+      tags:
+        - linting
+        - code-quality
+      glob: "**/*.{ts,tsx}"
+      exclude:
+        - '**/generated/*.generated.tsx'
+        - '**/generated/*.generated.ts'
+        - '**/generated/index.ts'
+      skip:
+        - merge
+        - rebase
+      env:
+        NO_COLOR: "1"
+      run: mise exec node@latest -- npx --yes eslint --no-warn-ignored --config $DOTFILES_DIR/homeroom/eslint-rules/mutation-error-handler.config.cjs {staged_files}
+
+    react-sort-comp:
+      tags:
+        - linting
+        - code-quality
+      glob: "**/*.{ts,tsx,js,jsx}"
+      exclude:
+        - '**/generated/*.generated.tsx'
+        - '**/generated/*.generated.ts'
+        - '**/generated/index.ts'
+      skip:
+        - merge
+        - rebase
+      env:
+        NO_COLOR: "1"
+      run: mise exec -- npx --yes eslint --no-warn-ignored --config $DOTFILES_DIR/homeroom/eslint-rules/react-sort-comp.config.cjs {staged_files}
+
+    prefer-function-declaration:
+      tags:
+        - linting
+        - code-quality
+      glob: "**/*.{ts,tsx,js,jsx}"
+      exclude:
+        - '**/generated/*.generated.tsx'
+        - '**/generated/*.generated.ts'
+        - '**/generated/index.ts'
+      skip:
+        - merge
+        - rebase
+      env:
+        NO_COLOR: "1"
+      run: |
+        mise exec -- npx --yes eslint --no-warn-ignored --config $DOTFILES_DIR/homeroom/eslint-rules/prefer-function-declaration.config.cjs {staged_files}
+        status=$?
+        if [ $status -ne 0 ]; then
+          echo ""
+          echo "Component style rules: prefer function declarations over arrow functions/useCallback. Order code by execution flow — rendering first, callbacks second."
+          exit $status
+        fi
+
+    jscpd_duplication:
+      tags:
+        - code-quality
+        - duplication
+      skip:
+        - merge
+        - rebase
+      run: |
+        # Only clones this commit adds (new against a baseline of HEAD), every clone type.
+        # The first commit after HEAD moves rebuilds the baseline (slow, ~2 min cold with --semantic).
+        export JSCPD_PATHS=src JSCPD_CONFIG="$DOTFILES_DIR/homeroom/jscpd-frontend.json"
+        TMPDIR=$(mktemp -d)
+        "$DOTFILES_DIR/homeroom/scripts/jscpd-changed" "$TMPDIR" || { rm -rf "$TMPDIR"; exit 1; }
+        node "$DOTFILES_DIR/homeroom/jscpd-duplication-check.js" "$TMPDIR/jscpd-report.json" {staged_files}
+        STATUS=$?
+        rm -rf "$TMPDIR"
+        exit $STATUS
+
+    trailing_whitespace:
+      tags:
+        - formatting
+        - style
+      glob: "**/*"
+      exclude:
+        - 'node_modules/**'
+        - 'dist/**'
+        - '**/*.generated.tsx'
+      skip:
+        - merge
+        - rebase
+      run: git diff --check {staged_files}
+
+    no_debugger:
+      tags:
+        - qa
+      glob: "**/*.{ts,tsx,js,jsx}"
+      skip:
+        - merge
+        - rebase
+      run: |
+        if grep -nE '\bdebugger\b' {staged_files}; then
+          echo "Found debugger statements in staged files"
+          exit 1
+        fi
+
+    no_console_log:
+      tags:
+        - qa
+      glob: "**/*.{ts,tsx}"
+      exclude:
+        - 'src/app2/api/urql.ts'
+        - '**/generated/*.generated.tsx'
+      skip:
+        - merge
+        - rebase
+      run: |
+        if grep -nE '\bconsole\.(log|debug)\b' {staged_files}; then
+          echo "Found console.log/debug statements in staged files"
+          exit 1
+        fi
+      on_fail: warn
+
+    duplicate_mutation_name:
+      tags:
+        - qa
+        - graphql
+      glob: "**/*.gql"
+      skip:
+        - merge
+        - rebase
+      run: |
+        dupes=$(rg --no-filename -N '^\s*mutation\s+(\w+)' -or '$1' -g '*.gql' src/ \
+          | sort | uniq -d)
+        if [ -n "$dupes" ]; then
+          echo "Duplicate mutation names found:"
+          echo "$dupes" | while read -r name; do
+            echo ""
+            echo "  $name defined in:"
+            rg --no-heading -l "^\s*mutation\s+$name\b" -g '*.gql' src/ | sed 's/^/    /'
+          done
+          exit 1
+        fi
+
+    duplicate_operation_name:
+      tags:
+        - qa
+        - graphql
+      glob: "**/*.gql"
+      skip:
+        - merge
+        - rebase
+      run: mise exec -- duplicate-operation-name src/ --graphql
+
+    yaml_lint:
+      tags:
+        - linting
+        - style
+      glob: "**/*.{yml,yaml}"
+      skip:
+        - merge
+        - rebase
+      run: yamllint {staged_files}
+      on_fail: warn
+
+pre-push:
+  parallel: true
+  commands:
+    protected_branches:
+      tags:
+        - safety
+        - git
+      run: |
+        BRANCH=$(git symbolic-ref HEAD | sed -e 's,.*/\(.*\),\1,')
+        PROTECTED_BRANCHES="main master develop release"
+        if [[ $PROTECTED_BRANCHES =~ $BRANCH ]]; then
+          echo "Pushing to protected branch '$BRANCH' is not allowed"
+          exit 1
+        fi
+
+    typecheck:
+      tags:
+        - qa
+        - types
+      run: |
+        output=$(npx tsc --noEmit 2>&1 | grep -v "^node_modules/")
+        if [ -n "$LEFTHOOK_TSC_IGNORE_PATTERNS" ]; then
+          while IFS= read -r pattern; do
+            [ -n "$pattern" ] && output=$(echo "$output" | grep -v -F "$pattern")
+          done <<< "$LEFTHOOK_TSC_IGNORE_PATTERNS"
+        fi
+        if [ -n "$output" ]; then
+          echo "$output"
+          exit 1
+        fi
+
+post-checkout:
+  quiet: true
+  commands:
+    bootstrap-lefthook-local:
+      run: |
+        git_dir="$(git rev-parse --git-dir)"
+        git_common_dir="$(git rev-parse --git-common-dir)"
+
+        if [ "$git_dir" = "$git_common_dir" ]; then
+          exit 0
+        fi
+
+        main_checkout_dir="$(dirname "$git_common_dir")"
+        source_local_config="$main_checkout_dir/lefthook-local.yml"
+
+        if [ ! -e "$source_local_config" ]; then
+          exit 0
+        fi
+
+        if [ ! -e lefthook-local.yml ]; then
+          ln -s "$source_local_config" lefthook-local.yml
+        fi
+
+        if [ "$LEFTHOOK_BOOTSTRAPPED_POST_CHECKOUT" != "1" ]; then
+          export LEFTHOOK_BOOTSTRAPPED_POST_CHECKOUT=1
+          lefthook run post-checkout {1} {2} {3}
+        fi
+
+    copy-env-files:
+      # Worktree checkouts only. Rerun by hand: hr_wt_env_files_frontend
+      tags:
+        - worktree
+      run: |
+        if [ "$(git rev-parse --git-dir)" != "$(git rev-parse --git-common-dir)" ]; then
+          "$DOTFILES_DIR/homeroom/scripts/worktree/hr_wt_env_files_frontend"
+        fi

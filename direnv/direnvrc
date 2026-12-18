@@ -1,0 +1,61 @@
+# Load dotenv-style variables from an age-encrypted file, decrypted with rage.
+#
+#   use_age [file] [identity]
+#
+# file defaults to .envrc.age; identity defaults to $AGE_IDENTITY, then
+# ~/.config/age/key.age (a passphrase-protected identity). Passphrase prompts
+# use $PINENTRY_PROGRAM, defaulting to pinentry-mac. The plaintext is parsed
+# as dotenv (not eval'd as shell), so the encrypted file can't run commands.
+# Create one encrypted to the identity, or with its own passphrase (-p):
+#
+#   rage -e -i ~/.config/age/key.age -o .envrc.age plain.env && rm plain.env
+#   rage -e -p -a -o .envrc.age plain.env && rm plain.env
+use_age() {
+  local path=${1:-.envrc.age}
+  local identity=${2:-${AGE_IDENTITY:-$HOME/.config/age/key.age}}
+  local plaintext
+
+  watch_file "$path"
+  [ -f "$path" ] || return 0
+
+  # rage refuses -i for passphrase-encrypted (scrypt) files. The header is the
+  # first text lines, base64-wrapped when the file is armored.
+  local identity_args=(-i "$identity")
+  if { head -n 2 "$path"; LC_ALL=C sed -n '/^-----BEGIN AGE/{n;p;q;}' "$path" | base64 -d 2>/dev/null; } |
+    grep -aq '^-> scrypt '; then
+    identity_args=()
+  fi
+
+  # direnv has no tty, so passphrase prompts need a GUI pinentry.
+  plaintext=$(PINENTRY_PROGRAM=${PINENTRY_PROGRAM:-pinentry-mac} rage -d "${identity_args[@]}" "$path") || {
+    log_error "use_age: failed to decrypt $path"
+    return 1
+  }
+  eval "$("$direnv" dotenv bash /dev/stdin <<<"$plaintext")"
+
+  # Names only, never values: lets tools forward these with ssh SendEnv. Ask
+  # direnv's parser for them, so KEY: value lines count too. Its JSON puts each
+  # key on its own line, with newlines in values escaped.
+  local names
+  names=$("$direnv" dotenv json /dev/stdin <<<"$plaintext" | sed -nE 's/^  "([^"]+)": .*/\1/p' | tr '\n' ' ')
+  export AGE_ENV_VARS="${AGE_ENV_VARS:+$AGE_ENV_VARS }${names% }"
+}
+
+# use_age with the identity stored in the Keychain by age-keychain.
+#
+#   use_age_keychain [file] [name]
+#
+# name defaults to "default". age headers don't say which recipients a file
+# is for, so .envrc has to name the key. Reading it shows a Keychain dialog.
+use_age_keychain() {
+  local path=${1:-.envrc.age} name=${2:-default}
+
+  # Skip the Keychain dialog when there's nothing to decrypt.
+  [ -f "$path" ] || { watch_file "$path"; return 0; }
+  security find-generic-password -s age-identity -a "$name" ${AGE_KEYCHAIN:+"$AGE_KEYCHAIN"} >/dev/null 2>&1 || {
+    log_error "use_age_keychain: no Keychain key named $name (see age-keychain list)"
+    return 1
+  }
+
+  use_age "$path" <(security find-generic-password -s age-identity -a "$name" -w ${AGE_KEYCHAIN:+"$AGE_KEYCHAIN"})
+}

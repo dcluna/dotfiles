@@ -1,0 +1,9 @@
+#:schema https://docs.jj-vcs.dev/latest/config-schema.json
+
+[signing]
+behavior = "drop"
+backend = "gpg"
+key = "D352CCF6E07DECF9"
+
+[revsets]
+git-sign-on-push = "~signed() & mine()"

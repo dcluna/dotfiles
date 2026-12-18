@@ -1,3 +1,5 @@
 /spacemacs.elc
 /docs/scripts/
 /claudecode/router.json
+/rubocop/config.local.yml
+/.claude/skills/synced/

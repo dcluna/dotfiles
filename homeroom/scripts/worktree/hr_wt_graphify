@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Seed the worktree's graphify graph from the main checkout, then update it in the background.
+# Usage: hr_wt_graphify [<worktree-dir>]   (default: current directory)
+set -euo pipefail
+source "$(dirname "$0")/hr-wt-common.sh"
+
+mkdir -p graphify-out
+if [[ ! -d graphify-out/cache && -d $MAIN_GIT_DIR/graphify-out/cache ]]; then
+  cp -r "$MAIN_GIT_DIR/graphify-out/cache" graphify-out/cache
+fi
+cp "$MAIN_GIT_DIR/graphify-out/graph.json" graphify-out/ 2>/dev/null || true
+printf '%s\n' "$PWD" > graphify-out/.graphify_root
+(graphify update app >/dev/null 2>&1) </dev/null &

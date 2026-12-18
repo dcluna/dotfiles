@@ -1,0 +1,32 @@
+{
+  "ignoreIdentifiers": true,
+  "ignoreLiterals": true,
+  "maxGapLines": 3,
+  "similarity": 0.8,
+  "ignore": [
+    "node_modules/**",
+    "vendor/**",
+    "tmp/**",
+    "log/**",
+    "coverage/**",
+    "public/**",
+    "db/schema.rb",
+    "db/data_schema.rb",
+    "db/structure.sql",
+    "db/migrate/**",
+    "spec/vcr_cassettes/**",
+    "spec/cassettes/**",
+    "spec/fixtures/**",
+    "spec/reports/**",
+    "**/graphify-out/**",
+    "docs/**",
+    "doc/**",
+    ".claude/**",
+    "backup/**",
+    "bin/**",
+    ".bundle/**",
+    "*.lock",
+    "*.generated.ts",
+    "*.generated.tsx"
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "ignoreIdentifiers": true,
+  "ignoreLiterals": true,
+  "maxGapLines": 3,
+  "similarity": 0.8,
+  "ignore": [
+    "node_modules/**",
+    "build/**",
+    "static/**",
+    "**/graphify-out/**",
+    "**/generated/**",
+    "*.generated.ts",
+    "*.generated.tsx",
+    "src/app2/api/graphql.ts",
+    "src/app2/api/type-metadata.ts",
+    "src/app2/api/account/clientVersion.ts"
+  ]
+}

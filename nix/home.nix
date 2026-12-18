@@ -1,9 +1,22 @@
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, tmux35pkgs, jjPkgs, jscpdPkgs, ... }:
 
 let
-  extraNodePackages = import ./node/default.nix {};
+  # extraNodePackages = import ./node/default.nix {};
   dotfiles = "${config.home.homeDirectory}/ghq/github.com/dcluna/dotfiles";
   mkSymlink = path: config.lib.file.mkOutOfStoreSymlink "${dotfiles}/${path}";
+  # Building jscpd from source fails on aarch64-darwin (the pulp crate), so use
+  # the prebuilt binary jscpd publishes to npm; it only links system frameworks.
+  jscpd = if pkgs.stdenv.hostPlatform.isDarwin then pkgs.stdenvNoCC.mkDerivation rec {
+    pname = "jscpd";
+    version = "5.4.1";
+
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/jscpd-darwin-arm64/-/jscpd-darwin-arm64-${version}.tgz";
+      hash = "sha256-yv24TJNF0HkOSiKXeJz+sWrJOUQvMixJpUlhRoyJWv8=";
+    };
+
+    installPhase = "install -Dm755 bin/jscpd $out/bin/jscpd";
+  } else jscpdPkgs.default;
   claudesquad = pkgs.buildGoModule rec {
     pname = "claude-squad";
     version = "1.0.8";
@@ -17,15 +30,31 @@ let
 
     vendorHash = "sha256-BduH6Vu+p5iFe1N5svZRsb9QuFlhf7usBjMsOtRn2nQ=";
   };
+  oauth2c-raw = pkgs.buildGoModule {
+    pname = "oauth2c";
+    version = "0-unstable-token-response-extra-fields";
+
+    src = pkgs.fetchFromGitHub {
+      owner = "SecureAuthCorp";
+      repo = "oauth2c";
+      rev = "token-response-extra-fields";
+      hash = "sha256-9oTCfOhFGngWhZ+1FGB17p78IxU4LyvI4J5C4bYsYfM=";
+    };
+
+    vendorHash = "sha256-ivxir80E7Gs/oYJ2BkVHyT3xw0aUI837pD7b1D5v5eE=";
+
+    # Upstream checks call a live OAuth service with an expired bundled mTLS certificate.
+    doCheck = false;
+  };
 in
 {
   # Home Manager needs a bit of information about you and the paths it should
   # manage.
-  # home.username = "danielluna";
-  home.username = "dcluna";
+  home.username = "danielluna";
+  # home.username = "dcluna";
   # home.homeDirectory = "/Users/danielluna";
   # home.homeDirectory = "/home/daniel.luna";
-  home.homeDirectory = if pkgs.stdenv.isDarwin then "/Users/${config.home.username}" else "/home/${config.home.username}";
+  home.homeDirectory = if pkgs.stdenv.hostPlatform.isDarwin then "/Users/${config.home.username}" else "/home/${config.home.username}";
 
   # This value determines the Home Manager release that your configuration is
   # compatible with. This helps avoid breakage when a new Home Manager release
@@ -49,12 +78,12 @@ in
     # pkgs.gnupg
     # pkgs.pgmetrics
     # pkgs.spotify-tui
-    pkgs.ledger-autosync
     pkgs.hledger
     pkgs.ledger
     pkgs.asciinema
     pkgs.csvkit
     pkgs.direnv
+    pkgs.rage
     pkgs.htop
     pkgs.httpie
     pkgs.jq
@@ -78,6 +107,7 @@ in
     pkgs.asciinema
     pkgs.angle-grinder
     pkgs.lazygit
+    pkgs.gitu
     pkgs.curl
     pkgs.usql
     pkgs.zoxide
@@ -102,13 +132,14 @@ in
     pkgs.toxiproxy
     pkgs.trippy
     pkgs.gptcommit
-    extraNodePackages.opencommit
-    pkgs.newsboat
+    # extraNodePackages.opencommit
+    # pkgs.newsboat
     pkgs.pgcenter
     pkgs.awscli2
     pkgs.toot
-    pkgs.tmuxinator
-    # pkgs.tmux
+    # pkgs.tmuxinator
+    tmux35pkgs.tmux
+    # (pkgs.tmux.overrideAttrs (super: rec {version = "3.5";})
     # pkgs.ast-grep
     (pkgs.ffmpeg.override {withWebp = true;})
     (pkgs.imagemagick.override {libwebpSupport = true;})
@@ -126,7 +157,7 @@ in
     pkgs.watchman
     pkgs.lefthook
     pkgs.just
-    pkgs.codex
+    # pkgs.codex
     pkgs.gh
     pkgs.opencode
     claudesquad
@@ -134,7 +165,19 @@ in
     pkgs.difftastic
     pkgs.mergiraf
     pkgs.fzf
-  ] ++ lib.optionals (!pkgs.stdenv.isDarwin) [
+    pkgs.ast-grep
+    pkgs.bat
+    pkgs.doggo
+    pkgs.netlify-cli
+    pkgs.sentry-cli
+    oauth2c-raw
+    pkgs.pandoc
+    jjPkgs.jujutsu
+    pkgs.pi-coding-agent
+    pkgs.papertrail
+    pkgs.sqlfluff
+    jscpd
+  ] ++ lib.optionals (!pkgs.stdenv.hostPlatform.isDarwin) [
     pkgs.rufo
     pkgs.pgsync
   ];
@@ -142,22 +185,46 @@ in
   home.file = {
     "persistent-scratch-backups/.keep".text = "";
 
+    # Per-user config: macOS upgrades reset /etc/nix/nix.conf, which only keeps
+    # daemon settings (build-users-group).
+    ".config/nix/nix.conf".text = ''
+      experimental-features = nix-command flakes
+    '';
+
 
     # ".config/nixpkgs/home.nix".source = ./nix/home.nix;
     # ".config/home-manager/home.nix".source = $HOME/dotfiles/nix/home.nix;
     # ".zshrc".source = ./.zshrc;
-    ".psqlrc".source = ../.psqlrc;
+    ".psqlrc".source = mkSymlink ".psqlrc";
+    ".mutineer.yml".source = mkSymlink ".mutineer.yml";
     ".irbrc".source = ../.irbrc;
     ".pryrc".source = ../.pryrc;
     ".railsrc".source = ../.railsrc;
+    ".visidatarc".source = mkSymlink ".visidatarc";
     ".emacs-profiles.el".source = mkSymlink ".emacs-profiles.el";
     ".emacs-profile".source = mkSymlink ".emacs-profile";
     ".spacemacs".source = mkSymlink ".spacemacs";
     "spacemacs.el".source = mkSymlink "spacemacs.el";
     "spacemacs-user-config.el".source = mkSymlink "spacemacs-user-config.el";
+    ".claude/CLAUDE.md".source = mkSymlink ".claude/CLAUDE.md";
+    ".claude/skills" = {
+      source = mkSymlink ".claude/skills";
+    };
+    ".omp/agent/AGENTS.md" = {
+      source = mkSymlink "homeroom/OMP.md";
+      force = true;
+    };
     ".config/zellij/config.kdl".source = ../zellij-config.kdl;
     ".config/gptcommit/config.toml".source = ../gptcommit/config.toml;
     ".bin/gptcommithook".source = ../gptcommit/gptcommithook;
+    ".bin/tmux-agent-run".source = mkSymlink ".claude/skills/tmux-tty/scripts/tmux-agent-run";
+    ".bin/check-no-specs-in-app".source = mkSymlink "homeroom/scripts/check-no-specs-in-app.sh";
+    ".bin/check-plan-exists".source = mkSymlink "homeroom/scripts/check-plan-exists.sh";
+    ".bin/check-plan-coverage".source = mkSymlink "homeroom/scripts/check-plan-coverage.sh";
+    ".bin/check-no-plan-exists".source = mkSymlink "homeroom/scripts/check-no-plan-exists.sh";
+    ".bin/plan-doc-mode".source = mkSymlink "homeroom/scripts/plan-doc-mode.sh";
+    ".bin/ci-check-stack".source = mkSymlink "homeroom/scripts/ci-check-stack.sh";
+    ".bin/reproduce_failure.rb".source = mkSymlink "homeroom/scripts/reproduce_failure.rb";
     ".stCommitMsg".text = "";
     ".zsh-confs" = {
       source = ../.zsh-confs;
@@ -165,33 +232,40 @@ in
     };
     ".bashrc.d/mise.sh".source = ../mise.bash;
     ".bashrc.d/direnv.sh".source = ../direnv.bash;
+    ".config/direnv/direnvrc".source = mkSymlink "direnv/direnvrc";
+    ".bin/age-keychain".source = mkSymlink "direnv/age-keychain";
     ".bashrc.d/atuin.sh".source = ../atuin.bash;
     ".bashrc.d/emacs.sh".source = ../emacs.bash;
     ".opencode.json".source = ../opencode/opencode.json;
+    ".config/rubocop/config.yml".source = mkSymlink "rubocop/config.yml";
+    ".sqlfluff".source = mkSymlink ".sqlfluff";
+    ".config/jj/conf.d/revset-aliases.toml".source = mkSymlink "jj/revset-aliases.toml";
+    ".config/jj/conf.d/signing.toml".source = mkSymlink "jj/signing.toml";
     # ".claude-code-router/config.json".source = ./claudecode/router.json;
 
     # ".tmux/plugins/tpm" = {
-    #   source = pkgs.fetchFromGitHub {
-    #     owner = "tmux-plugins";
-    #     repo = "tpm";
+    #   source = builtins.fetchGit {
+    #     url = "git@github.com:tmux-plugins/tpm.git";
+    #     # owner = "tmux-plugins";
+    #     # repo = "tpm";
     #     rev = "99469c4a9b1ccf77fade25842dc7bafbc8ce9946";
-    #     sha256 = "hW8mfwB8F9ZkTQ72WQp/1fy8KL1IIYMZBtZYIwZdMQc=";
+    #     # sha256 = "hW8mfwB8F9ZkTQ72WQp/1fy8KL1IIYMZBtZYIwZdMQc=";
     #   };
     # };
-    ".tmux" = {
-      source = builtins.fetchGit {
-        url = "git@github.com:gpakosz/.tmux.git";
-        ref = "master";
-        # owner = ".tmux";
-        # repo = "gpakosz";
-        # rev = "129d6e7ff3ae6add17f88d6737810bbdaa3a25cf";
-        rev = "87dcd13a28aeb5f18baee630e24b3f5765ae3a4f";
-        # sha256 = "1r65pp1gpyrjnkvv820rik34fn8247kpdi828bn35yrnw4dhi32f";
-        # leaveDotGit = true;
-      };
-    };
-    ".tmux.conf".source = ../.tmux.conf;
-    ".tmux.conf.local".source = ../.tmux.conf.local;
+    # ".tmux" = {
+    #   source = builtins.fetchGit {
+    #     url = "git@github.com:gpakosz/.tmux.git";
+    #     ref = "master";
+    #     # owner = ".tmux";
+    #     # repo = "gpakosz";
+    #     # rev = "129d6e7ff3ae6add17f88d6737810bbdaa3a25cf";
+    #     rev = "87dcd13a28aeb5f18baee630e24b3f5765ae3a4f";
+    #     # sha256 = "1r65pp1gpyrjnkvv820rik34fn8247kpdi828bn35yrnw4dhi32f";
+    #     # leaveDotGit = true;
+    #   };
+    # };
+    # ".tmux.conf".source = ../.tmux.conf;
+    # ".tmux.conf.local".source = ../.tmux.conf.local;
     # ".config/.tmux.conf.local".source = ~/dotfiles/.tmux.conf.local;
     # ".config/toxiproxy.json".source = ~/dotfiles/toxiproxy.json;
     # "Projects/AdQuick/.tmuxinator.yml".source = ~/dotfiles/.tmuxinator.adquick.yml;
@@ -200,7 +274,6 @@ in
     # "Projects/AdQuick/adquick/.aider.conf.yml".source = ~/dotfiles/aider/.aider.conf.yml;
     # ".config/tmuxinator/emamux.yml".source = ~/dotfiles/.tmuxinator.emamux.yml;
     # ".newsboat/config".source = ~/dotfiles/newsboat/config;
-    ".bin/eless".source = ~/.eless/eless;
 
     ".rbenv" = {
       # source = pkgs.fetchFromGitHub {
@@ -217,23 +290,23 @@ in
       recursive = true;
     };
 
-    ".rbenv/plugins/ruby-build" = {
-      source = builtins.fetchGit {
-        url = "git@github.com:rbenv/ruby-build.git";
-        rev = "876cdf3b11f50f842489e160ce32f8ff17eb2723";
-        # https://github.com/rbenv/ruby-build/commit/876cdf3b11f50f842489e160ce32f8ff17eb2723
-        # sha256 = "0zqd3dprfpxv2d44rk4zvq8s3fsmx4v1xwgrmf7j1dpc0phakd9y";
-        # leaveDotGit = true;
-      };
-      # source = pkgs.fetchFromGitHub {
-      #   owner = "rbenv";
-      #   repo = "ruby-build";
-      #   rev = "20250130";
-      #   sha256 = "0zqd3dprfpxv2d44rk4zvq8s3fsmx4v1xwgrmf7j1dpc0phakd9y";
-      #   leaveDotGit = true;
+    # ".rbenv/plugins/ruby-build" = {
+      # source = builtins.fetchGit {
+        # url = "git@github.com:rbenv/ruby-build.git";
+        # rev = "876cdf3b11f50f842489e160ce32f8ff17eb2723";
+        # # https://github.com/rbenv/ruby-build/commit/876cdf3b11f50f842489e160ce32f8ff17eb2723
+        # # sha256 = "0zqd3dprfpxv2d44rk4zvq8s3fsmx4v1xwgrmf7j1dpc0phakd9y";
+        # # leaveDotGit = true;
       # };
-      recursive = true;
-    };
+      # # source = pkgs.fetchFromGitHub {
+      # #   owner = "rbenv";
+      # #   repo = "ruby-build";
+      # #   rev = "20250130";
+      # #   sha256 = "0zqd3dprfpxv2d44rk4zvq8s3fsmx4v1xwgrmf7j1dpc0phakd9y";
+      # #   leaveDotGit = true;
+      # # };
+      # recursive = true;
+    # };
 
     ".eless" = {
       source = builtins.fetchGit {
@@ -242,6 +315,7 @@ in
       };
       recursive = true;
     };
+    # ".bin/eless".source = ~/.eless/eless;
 
     # # Building this configuration will create a copy of 'dotfiles/screenrc' in
     # # the Nix store. Activating the configuration will then make '~/.screenrc' a
@@ -266,6 +340,16 @@ in
 
     if [ ! -d "$HOME/.emacs-kick" ]; then
       ${pkgs.git}/bin/git clone https://github.com/LionyxML/emacs-kick.git "$HOME/.emacs-kick"
+    fi
+
+    if [ ! -d "$HOME/.emacs-meow-kick" ]; then
+      ${pkgs.git}/bin/git clone https://github.com/dcluna/emacs-meow-kick.git "$HOME/.emacs-meow-kick"
+    fi
+  '';
+
+  home.activation.installTpm = lib.hm.dag.entryAfter ["writeBoundary"] ''
+    if [ ! -d "$HOME/.tmux/plugins/tpm" ]; then
+      PATH="${pkgs.openssh}/bin:$PATH" ${pkgs.git}/bin/git clone git@github.com:tmux-plugins/tpm.git "$HOME/.tmux/plugins/tpm"
     fi
   '';
 
