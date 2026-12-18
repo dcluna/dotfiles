@@ -149,8 +149,20 @@ For text the agent or a ticket's filer wrote."
           ((< s 86400) (format "%dh ago" (/ s 3600)))
           (t (format "%dd ago" (/ s 86400))))))
 
-(defun factory-taxy--label (label &rest parts)
-  (concat (string-pad label 10) (string-join (delq nil parts) " · ")))
+(defun factory-taxy--label (_label &rest parts)
+  "PARTS joined; the group heading above the line names it (_LABEL)."
+  (string-join (delq nil parts) " · "))
+
+(defconst factory-taxy--kinds
+  '((factory-taxy-waiting . "Inbox") (factory-taxy-brief . "Brief") (factory-taxy-airtable . "Airtable")
+    (factory-taxy-grades . "Grades") (factory-taxy-workspace . "Workspaces")
+    (factory-taxy-session . "Sessions") (factory-taxy-pr . "Pull requests")
+    (factory-taxy-artifact . "Artifacts") (factory-taxy-agent . "Agent"))
+  "Heading of each kind of line under a ticket, in display order.")
+
+(defcustom factory-taxy-open-kinds '(factory-taxy-waiting)
+  "Kinds of lines whose group starts open when a ticket opens."
+  :type '(repeat symbol) :group 'factory)
 
 (defun factory-taxy--children (tk)
   "TK's lines, as (SECTION-TYPE VALUE TEXT)."
@@ -333,10 +345,16 @@ PARSE turns its output into the result; the buffer redraws when it's in."
               "\n")
       (magit-insert-heading)
       (magit-insert-section-body
-        (pcase-dolist (`(,type ,value ,text) (factory-taxy--children tk))
-          (magit-insert-section ((eval type) value)
-            ;; The ticket rides along, so ticket keys work on every line.
-            (insert (propertize (concat "      " text) 'vtable-object tk) "\n")))))))
+        (let ((children (factory-taxy--children tk)))
+          (pcase-dolist (`(,kind . ,heading) factory-taxy--kinds)
+            (when-let* ((lines (seq-filter (lambda (c) (eq (car c) kind)) children)))
+              (magit-insert-section (factory-taxy-kind (cons (plist-get tk :id) kind)
+                                                       (not (memq kind factory-taxy-open-kinds)))
+                ;; The ticket rides along, so ticket keys work on every line.
+                (magit-insert-heading (propertize (format "     %s (%d)" heading (length lines)) 'vtable-object tk))
+                (pcase-dolist (`(,type ,value ,text) lines)
+                  (magit-insert-section ((eval type) value)
+                    (insert (propertize (concat "       " text) 'vtable-object tk) "\n")))))))))))
 
 (defun factory-taxy--insert-stage (taxy)
   "Insert stage TAXY: heading, its column labels, then rows or sub-groups."
@@ -432,6 +450,7 @@ ticket's own line, its thread (or reasons)."
     (`(factory-taxy-session . ,session) (factory--show (factory--open-session (factory-taxy--dir) session)))
     (`(factory-taxy-pr . ,pr) (browse-url (car pr)))
     (`(factory-taxy-artifact . ,_) (factory-triage-artifact-open))
+    (`(factory-taxy-kind . ,_) (magit-section-toggle (magit-current-section)))
     (_ (factory-triage-open))))
 
 (defun factory-taxy-d ()
