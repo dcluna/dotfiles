@@ -82,10 +82,10 @@
                           evil-numbers
                           auto-minor-mode
                           (atomic-chrome :host github :repo "KarimAziev/atomic-chrome")))
-                          ;; (helm-c-yasnippet :type git :host github :repo "dcluna/helm-c-yasnippet"
-                          ;;                   :branch "fix-helm-insert-on-region"
-                          ;;                   :upstream (:host github
-                          ;;                                    :repo "emacs-jp/helm-c-yasnippet"))
+;; (helm-c-yasnippet :type git :host github :repo "dcluna/helm-c-yasnippet"
+;;                   :branch "fix-helm-insert-on-region"
+;;                   :upstream (:host github
+;;                                    :repo "emacs-jp/helm-c-yasnippet"))
 (defun my-straight-installed-p (package)
   "Return non-nil if PACKAGE is installed by `straight'."
   (gethash (if (symbolp package) (symbol-name package) package) straight--recipe-cache))

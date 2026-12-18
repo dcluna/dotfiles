@@ -748,6 +748,49 @@ BOOKMARKS are the local bookmarks on the workspace's @, else on @-
             (goto-char pos)
             (dcl/worktree-list--visit))))
 
+      (defun dcl/magit-worktree-delete--region-worktrees ()
+        "Return worktree directories found in the active region, or nil.
+Tries three sources per line, in order:
+1. `worktree-dir' text property (set by `dcl/worktree-list')
+2. `magit-section-value-if' for worktree sections (magit status buffer)
+3. Last whitespace-delimited token matched against known worktree paths"
+        (when (use-region-p)
+          (let ((known (mapcar #'car (magit-list-worktrees)))
+                (worktrees nil))
+            (save-excursion
+              (goto-char (region-beginning))
+              (while (< (point) (region-end))
+                (let ((dir (or (get-text-property (line-beginning-position) 'worktree-dir)
+                               (magit-section-value-if 'worktree)
+                               (let ((token (car (last (split-string
+                                                        (buffer-substring-no-properties
+                                                         (line-beginning-position)
+                                                         (line-end-position)))))))
+                                 (car (member token known))))))
+                  (when dir (push dir worktrees)))
+                (forward-line 1)))
+            (delete-dups (nreverse worktrees)))))
+
+      (defun dcl/magit-worktree-delete--override (worktree)
+        "Delete WORKTREE, or all worktrees in the active region if one exists.
+When called interactively with an active region, skips the completing-read
+prompt and instead extracts worktrees from each line in the region.
+Each line is checked for a `worktree-dir' text property (set by
+`dcl/worktree-list') then falls back to matching the first token against
+known worktree paths."
+        (interactive
+         (list (unless (dcl/magit-worktree-delete--region-worktrees)
+                 (magit-completing-read "Delete worktree"
+                                        (mapcar #'car (cdr (magit-list-worktrees)))
+                                        nil t nil nil
+                                        (magit-section-value-if 'worktree)))))
+        (if (null worktree)
+            (dolist (wt (dcl/magit-worktree-delete--region-worktrees))
+              (funcall (advice--cd*r (symbol-function 'magit-worktree-delete)) wt))
+          (funcall (advice--cd*r (symbol-function 'magit-worktree-delete)) worktree)))
+
+      (advice-add 'magit-worktree-delete :override #'dcl/magit-worktree-delete--override)
+
       (defun dcl/plan-doc-toggle-mode ()
         "Toggle plan-doc mode between enforce and clean for the current worktree.
 Requires the current directory to be inside a git repository."
@@ -921,7 +964,7 @@ Uses a single `git reflog` call instead of per-entry rev-parse."
         '(
           ("union" . #x222a)
           ;; ("distinct" . (vector #x2203 #x0021 4 4))
-          ("distinct" . (#x2203 (Br . Bl) #x0021))
+          ;; ("distinct" . (list '(Br . Bl) #x2203 #x0021))
           ("count" . #x23)
           ("null" . #x2205)
           ("left join" . #x27d5)
@@ -1236,49 +1279,6 @@ and added to `sql-connection-alist' with the given name."
     (when-let ((uri (getenv (car pair))))
       (dcl/add-sql-connection-from-uri uri (cdr pair)))))
 
-(defun dcl/load-sql-connections ()
-  (interactive)
-  (let ((sql-connection-file-name (expand-file-name "~/dotfiles/sql-connections.el.gpg")))
-    (if (file-exists-p sql-connection-file-name)
-      (load-file sql-connection-file-name))))
-
-;; (if (fboundp 'sqlformat-on-save-mode)
-;;     (add-hook 'sql-mode-hook 'sqlformat-on-save-mode))
-
-(dcl/load-sql-connections)
-;;; Claude query log — org-babel SQL query logging
-(defvar dcl/claude-query-log-dir "~/Projects/"
-  "Base directory for query log org files.")
-
-(defvar dcl/claude-query-log-enabled t
-  "When nil, Claude will not attempt to log queries to org files.")
-
-(defvar dcl/claude-query-log--current-session nil
-  "Internal cache for the active query log session.
-Plist with :file, :connection, :engine keys.  Set by `dcl/claude-query-log-setup',
-read by `dcl/claude-query-log-current'.  Do not set manually.")
-
-(defvar dcl/claude-query-log-engine-alist
-  '((postgres . "postgresql")
-    (mysql . "mysql")
-    (sqlite . "sqlite")
-    (ms . "mssql")
-    (oracle . "oracle"))
-  "Mapping from `sql-product' symbols to org-babel :engine strings.
-Falls back to (symbol-name sql-product) for unmapped products.")
-
-(defun dcl/claude-query-log--slugify (str)
-  "Slugify STR: downcase, replace spaces/underscores with hyphens,
-strip non-alphanumeric-non-hyphen chars, collapse consecutive hyphens."
-  (let ((s (downcase str)))
-    (setq s (replace-regexp-in-string "[_ ]+" "-" s))
-    (setq s (replace-regexp-in-string "[^a-z0-9-]" "" s))
-    (setq s (replace-regexp-in-string "-\\{2,\\}" "-" s))
-    (setq s (replace-regexp-in-string "^-\\|-$" "" s))
-    s))
-
-(defun dcl/claude-query-log--engine-for-product (product)
-  "Map a `sql-product' symbol to an org-babel :engine string."
 (defun dcl/parse-pg-service-file (&optional file)
   "Parse the libpq service FILE (default ~/.pg_service.conf).
 Returns an alist of (SERVICE-NAME . ((KEY . VALUE) ...))."
@@ -1325,6 +1325,49 @@ auth-source (~/.authinfo.gpg), matched on the service's host and user."
            process-environment)))
     (apply orig args)))
 
+(defun dcl/load-sql-connections ()
+  (interactive)
+  (let ((sql-connection-file-name (expand-file-name "~/dotfiles/sql-connections.el.gpg")))
+    (if (file-exists-p sql-connection-file-name)
+      (load-file sql-connection-file-name))))
+
+;; (if (fboundp 'sqlformat-on-save-mode)
+;;     (add-hook 'sql-mode-hook 'sqlformat-on-save-mode))
+
+(dcl/load-sql-connections)
+;;; Claude query log — org-babel SQL query logging
+(defvar dcl/claude-query-log-dir "~/Projects/"
+  "Base directory for query log org files.")
+
+(defvar dcl/claude-query-log-enabled t
+  "When nil, Claude will not attempt to log queries to org files.")
+
+(defvar dcl/claude-query-log--current-session nil
+  "Internal cache for the active query log session.
+Plist with :file, :connection, :engine keys.  Set by `dcl/claude-query-log-setup',
+read by `dcl/claude-query-log-current'.  Do not set manually.")
+
+(defvar dcl/claude-query-log-engine-alist
+  '((postgres . "postgresql")
+    (mysql . "mysql")
+    (sqlite . "sqlite")
+    (ms . "mssql")
+    (oracle . "oracle"))
+  "Mapping from `sql-product' symbols to org-babel :engine strings.
+Falls back to (symbol-name sql-product) for unmapped products.")
+
+(defun dcl/claude-query-log--slugify (str)
+  "Slugify STR: downcase, replace spaces/underscores with hyphens,
+strip non-alphanumeric-non-hyphen chars, collapse consecutive hyphens."
+  (let ((s (downcase str)))
+    (setq s (replace-regexp-in-string "[_ ]+" "-" s))
+    (setq s (replace-regexp-in-string "[^a-z0-9-]" "" s))
+    (setq s (replace-regexp-in-string "-\\{2,\\}" "-" s))
+    (setq s (replace-regexp-in-string "^-\\|-$" "" s))
+    s))
+
+(defun dcl/claude-query-log--engine-for-product (product)
+  "Map a `sql-product' symbol to an org-babel :engine string."
   (or (cdr (assq product dcl/claude-query-log-engine-alist))
       (symbol-name product)))
 
@@ -2053,27 +2096,32 @@ command to execute."
   gptel-default-mode 'org-mode
   gptel-track-media t
   gptel-model 'claude-3-5-sonnet-20240620
+  gptel-proxy "localhost:8091"
   gptel-backend dcl/gptel-sonnet-3-5)
 
 (setq
   gptel-backend dcl/gptel-openrouter
   gptel-cache t
+  gptel-proxy "localhost:8091"
   gptel-model 'google/gemini-2.5-pro-exp-03-25:free)
 
 (setq
  gptel-backend dcl/gptel-gemini
  gptel-cache t
+ gptel-proxy "localhost:8091"
  gptel-model 'gemini-2.5-pro-exp-03-25)
 
 (setq
  gptel-backend dcl/gptel-sonnet-thinking
  gptel-cache t
+ gptel-proxy "localhost:8091"
  gptel-model 'claude-3-7-sonnet-20250219)
 
 (setq
  gptel-default-mode 'org-mode
  gptel-track-media t
  gptel-model 'gpt-5-nano
+ gptel-proxy "localhost:8091"
  gptel-backend gptel--openai)
 (defun gptel-without-purpose-mode (orig-gptel &rest args)
   "Disable purpose-mode when calling gptel."
@@ -2556,6 +2604,16 @@ _u_pdate
   :custom (monet-diff-tool #'monet-ediff-tool)
           (monet-diff-cleanup-tool #'monet-ediff-cleanup-tool))
   ;; :vc (:url "https://github.com/stevemolitor/monet" :rev :newest)
+;; (use-package claude-code-extras
+;;   :straight (:type git :host github :repo "lsy83971/claude-code-emacs")
+;;   :ensure t
+;;   :after claude-code
+;;   :config
+;;   (claude-code-extras-mode 1)
+;;   ;; Optional: customize settings before enabling the mode
+;;   ;; (setq claude-code-terminal-backend 'vterm)
+;;   ;; Bind the manager dashboard
+;;   (define-key claude-code-command-map (kbd "L") #'claude-code-extras-manager))
 (use-package claude-code-ide
   :straight (:type git :host github :repo "manzaltu/claude-code-ide.el")
   :init (evil-leader/set-key "o k" 'claude-code-ide-menu)
@@ -2981,6 +3039,9 @@ Returns the script output as a string."
   ;; age.el runs rage without a terminal, so pinentry-curses can't prompt.
   (setenv "PINENTRY_PROGRAM" "pinentry-mac")
   (age-file-enable))
+(use-package taxy
+  :straight (:type git :host github :repo "alphapapa/taxy.el")
+  :ensure t)
 (add-to-list 'load-path "/usr/local/Cellar/mdk/1.3.0/share/mdk/")
 
 (autoload 'mixal-mode "mixal-mode" t)
@@ -2989,3 +3050,4 @@ Returns the script output as a string."
 (autoload 'mixvm "mixvm" "mixvm/gud interaction" t)
 
 ;; genome-related stuff. I added it inside this function because spacemacs doesn't like literate files too much.
+
