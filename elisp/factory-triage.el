@@ -99,6 +99,10 @@ SELECT t.id, t.rec, t.title, t.type, t.owner, t.description, t.hash, t.in_view, 
        coalesce(d.parked, 0) AS parked, d.deep_at,
        w.workspace, w.bookmark, w.stack, w.pr, s.session_id, s.name AS session_name,
        (SELECT group_concat('#' || number, ' ') FROM prs WHERE ticket = t.id) AS prs,
+       (SELECT trim(iif(sum(kind = 'video') > 0, '▶' || sum(kind = 'video') || ' ', '')
+                    || iif(sum(kind = 'image') > 0, '□' || sum(kind = 'image') || ' ', '')
+                    || iif(count(loom) > 0, 'L' || count(loom), ''))
+          FROM artifacts WHERE ticket = t.id) AS artifacts,
        g.hash IS NOT t.hash AS stale
 FROM tickets t
 LEFT JOIN grades g ON g.rowid = (SELECT max(rowid) FROM grades WHERE id = t.id)
@@ -575,6 +579,8 @@ extra room is for the sort arrow next to the label."
         ;; w opens the workspace; the bookmark says what's in it.
         (list :name "PR" :max-width (factory-triage--fit "" '("#00000 #00000 #00000"))
               :getter (lambda (tk _) (or (plist-get tk :prs) "")))
+        (list :name "Art" :width (factory-triage--fit "Art" '("▶2 □3 L2"))
+              :getter (lambda (tk _) (or (plist-get tk :artifacts) "")))
         (list :name "Bookmark" :max-width (factory-triage--fit "" (list (make-string 30 ?x)))
               :getter (lambda (tk _) (or (plist-get tk :bookmark) "")))
         ;; Some titles are whole bug reports, newlines included.
@@ -812,6 +818,11 @@ Regrades already graded ones; the reasons show on r."
   (interactive)
   (factory-open-workspace (factory-triage--dir (factory-triage--id))))
 
+(defun factory-triage-artifacts ()
+  "List this ticket's screenshots and videos, with their Loom links."
+  (interactive)
+  (factory-artifacts (factory-triage--dir (factory-triage--id))))
+
 (defun factory-triage-start-agent ()
   "Open this ticket's session menu (work / research)."
   (interactive)
@@ -826,6 +837,7 @@ Regrades already graded ones; the reasons show on r."
   "w" #'factory-triage-workspace
   "c" #'factory-triage-set-state
   "O" #'factory-triage-open-pr
+  "v" #'factory-triage-artifacts
   "o" #'factory-triage-browse
   "m" #'factory-triage-mark
   "u" #'factory-triage-unmark
@@ -896,6 +908,7 @@ S sorts by the column at point; column names stay in the header line.
     ("w" "Its workspace (majutsu)" factory-triage-workspace)
     ("c" "Airtable state: In Process / To Test" factory-triage-set-state)
     ("O" "Its pull request" factory-triage-open-pr)
+    ("v" "Its screenshots, videos, Loom" factory-triage-artifacts)
     ("o" "Open in Airtable" factory-triage-browse)]
    ["Funnel"
     ("F" "Fetch the view (no model)" factory-triage-fetch)
@@ -913,6 +926,123 @@ S sorts by the column at point; column names stay in the header line.
     ("S" "Sort by column at point (again: reverse)" vtable-sort-by-current-column)
     ("i" "Inbox" factory-inbox)
     ("e" "Browse the database (sqlite-mode)" factory-triage-open-db)]])
+
+;;;; Artifacts
+
+(defvar-local factory-triage--artifacts-dir nil "The ticket folder this buffer lists.")
+
+(defun factory-triage--artifact ()
+  (or (vtable-current-object) (user-error "factory: no artifact here")))
+
+(defun factory-triage--artifacts-render ()
+  (let* ((inhibit-read-only t)
+         (ticket (factory--ticket factory-triage--artifacts-dir))
+         (rows (factory--ticket-artifacts ticket))
+         (line (line-number-at-pos)))
+    (erase-buffer)
+    (insert (propertize (format "%s: RET plays or shows · L Loom · y copy link · o org link · d folder · ? menu"
+                                ticket)
+                        'face 'shadow)
+            "\n\n")
+    (if (not rows)
+        (insert "Nothing yet.  The agent lists screenshots and videos under * Artifacts in agent.org.gpg.\n")
+      ;; Header in the buffer, not the header line, so it scales with the rows.
+      (make-vtable
+       :use-header-line nil :objects rows :keymap factory-triage--table-map
+       :columns
+       (list (list :name "Kind" :width (factory-triage--fit "Kind" '("video" "image")))
+             (list :name "Label" :max-width "40%")
+             (list :name "Loom" :width (factory-triage--fit "Loom" '("Loom")))
+             (list :name "Saved" :width (factory-triage--fit "Saved" '("2026-12-31")))
+             (list :name "File"))
+       :getter (lambda (row column _)
+                 (pcase-let ((`(,path ,loom ,label ,kind ,seen) row))
+                   (pcase column
+                     (0 kind)
+                     (1 (string-clean-whitespace (or label "")))
+                     (2 (if loom "Loom" ""))
+                     (3 (factory-triage--date seen))
+                     (4 (concat (abbreviate-file-name path)
+                                (if (file-exists-p path) "" (propertize "  (missing)" 'face 'error)))))))))
+    (when-let* ((skipped (gethash ticket factory--artifact-skips)))
+      (insert "\n" (propertize "Left out: no local file, a file outside the allowed folders, or a bad Loom link\n"
+                                'face 'warning))
+      (dolist (l skipped) (insert "  " l "\n")))
+    (goto-char (point-min))
+    (forward-line (1- (max line 4)))))
+
+(defun factory-triage-artifact-open ()
+  "Play the video or show the screenshot (`org-open-file' picks the app)."
+  (interactive)
+  (let ((path (car (factory-triage--artifact))))
+    (unless (file-exists-p path) (user-error "factory: %s is gone" (abbreviate-file-name path)))
+    (org-open-file path)))
+
+(defun factory-triage-artifact-loom ()
+  "Open the Loom upload in the browser."
+  (interactive)
+  (browse-url (or (nth 1 (factory-triage--artifact)) (user-error "factory: not on Loom"))))
+
+(defun factory-triage-artifact-copy ()
+  "Copy the Loom link, or the file's path when there's none."
+  (interactive)
+  (let ((a (factory-triage--artifact)))
+    (kill-new (or (nth 1 a) (car a)))
+    (message "Copied %s" (car kill-ring))))
+
+(defun factory-triage-artifact-org-link ()
+  "Copy org links to the file and its Loom upload, for a Tasks heading."
+  (interactive)
+  (pcase-let ((`(,path ,loom ,label) (factory-triage--artifact)))
+    (kill-new (concat (format "[[file:%s][%s]]" (abbreviate-file-name path) (or label (file-name-nondirectory path)))
+                      (if loom (format " [[%s][Loom]]" loom) "")))
+    (message "Copied %s" (car kill-ring))))
+
+(defun factory-triage-artifact-folder ()
+  "Open the file's folder in dired, on the file."
+  (interactive)
+  (dired-jump nil (car (factory-triage--artifact))))
+
+(defvar-keymap factory-triage-artifacts-mode-map
+  "RET" #'factory-triage-artifact-open
+  "L" #'factory-triage-artifact-loom
+  "y" #'factory-triage-artifact-copy
+  "o" #'factory-triage-artifact-org-link
+  "d" #'factory-triage-artifact-folder
+  "?" #'factory-triage-artifacts-dispatch)
+
+(define-derived-mode factory-triage-artifacts-mode special-mode "Factory-Artifacts"
+  "A ticket's screenshots and videos.  ? shows every action.
+
+\\{factory-triage-artifacts-mode-map}"
+  (setq-local truncate-lines t
+              revert-buffer-function (lambda (&rest _) (factory-triage--artifacts-render))))
+
+;;;###autoload
+(defun factory-artifacts (dir)
+  "List DIR's screenshots and videos, with their Loom links.
+The agent names them under * Artifacts in its agent.org.gpg."
+  (interactive (list (factory--read-ticket)))
+  (when-let* ((agent (factory--decrypt-file (expand-file-name "agent.org.gpg" dir))))
+    (factory--note-agent-text dir (car agent)))
+  (with-current-buffer (get-buffer-create (format "*factory artifacts %s*" (factory--ticket dir)))
+    (unless (derived-mode-p 'factory-triage-artifacts-mode) (factory-triage-artifacts-mode))
+    (setq factory-triage--artifacts-dir dir)
+    (factory-triage--artifacts-render)
+    (pop-to-buffer-same-window (current-buffer))))
+
+(factory--evilify 'factory-triage-artifacts-mode-map 'factory-triage-artifacts-mode)
+
+(transient-define-prefix factory-triage-artifacts-dispatch ()
+  "Everything the artifacts list can do."
+  [["Artifact"
+    ("RET" "Play / show" factory-triage-artifact-open)
+    ("L" "Open on Loom" factory-triage-artifact-loom)
+    ("y" "Copy Loom link (or path)" factory-triage-artifact-copy)
+    ("o" "Copy org links" factory-triage-artifact-org-link)
+    ("d" "Folder (dired)" factory-triage-artifact-folder)]
+   ["View"
+    ("g" "Refresh (gr in the table)" revert-buffer)]])
 
 (provide 'factory-triage)
 ;;; factory-triage.el ends here

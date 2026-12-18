@@ -464,4 +464,27 @@ every call is pushed onto `calls' as (METHOD PATH BODY)."
     (factory-triage--merged "T1" "https://github.com/homeroom/api/pull/5" "2026-12-17T10:00:00Z")
     (should-not (factory-triage-test--patches calls))))
 
+(ert-deftest factory-triage-test-artifacts-list-and-column ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T1" "Crash" "boom")) t)
+    (let* ((factory-artifact-roots (list home))
+           (video (expand-file-name "a.mp4" home)))
+      (with-temp-file video)
+      (factory--record-artifacts "T1" nil (factory--agent-artifacts
+                                           (format "* Artifacts\n- [[file:%s][Run]] [[https://www.loom.com/share/ab][Loom]]\n- [[file:%s/b.png][Shot]]\n" video home)))
+      (should (equal (factory-triage--get "T1" :artifacts) "▶1 □1 L1"))
+      (make-directory (expand-file-name "T1" factory-root) t)
+      (cl-letf (((symbol-function 'pop-to-buffer-same-window) #'ignore))
+        (factory-artifacts (expand-file-name "T1" factory-root)))
+      (with-current-buffer "*factory artifacts T1*"
+        (should (string-match-p "Run +Loom" (buffer-string)))
+        (should (string-match-p "b.png  (missing)" (buffer-string)))
+        (goto-char (point-min))
+        (search-forward "Run")
+        (should (equal (car (vtable-current-object)) video))
+        (factory-triage-artifact-copy)
+        (should (equal (car kill-ring) "https://www.loom.com/share/ab"))
+        (should (eq (key-binding (kbd "L")) 'factory-triage-artifact-loom))
+        (kill-buffer)))))
+
 ;;; factory-triage-tests.el ends here
