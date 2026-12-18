@@ -837,7 +837,7 @@ Regrades already graded ones; the reasons show on r."
   "w" #'factory-triage-workspace
   "c" #'factory-triage-set-state
   "O" #'factory-triage-open-pr
-  "v" #'factory-triage-artifacts
+  "M" #'factory-triage-artifacts
   "o" #'factory-triage-browse
   "m" #'factory-triage-mark
   "u" #'factory-triage-unmark
@@ -908,7 +908,7 @@ S sorts by the column at point; column names stay in the header line.
     ("w" "Its workspace (majutsu)" factory-triage-workspace)
     ("c" "Airtable state: In Process / To Test" factory-triage-set-state)
     ("O" "Its pull request" factory-triage-open-pr)
-    ("v" "Its screenshots, videos, Loom" factory-triage-artifacts)
+    ("M" "Its screenshots, videos, Loom" factory-triage-artifacts)
     ("o" "Open in Airtable" factory-triage-browse)]
    ["Funnel"
     ("F" "Fetch the view (no model)" factory-triage-fetch)
