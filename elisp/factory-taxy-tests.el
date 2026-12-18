@@ -48,7 +48,7 @@
       ;; Stage columns: graded rows show grades, ungraded ones dates.
       (should (string-match-p "T1 +2 +high" (thing-at-point 'line)))
       (factory-triage--goto-ticket "T2")
-      (should (string-match-p "T2 +2026-01-01" (thing-at-point 'line)))
+      (should (string-match-p (concat "T2 +" (factory-triage--time "2026-01-01T00:00:00.000Z")) (thing-at-point 'line)))
       (factory-taxy-mark)
       (factory-triage--goto-ticket "T2")
       (should (string-prefix-p "D" (thing-at-point 'line)))
@@ -156,9 +156,9 @@ artifact; gpg, jj and gh stubbed.  DECRYPTS counts gpg calls."
                          factory-taxy-workspace factory-taxy-session factory-taxy-pr factory-taxy-artifact
                          factory-taxy-agent)))
         (pcase-dolist (`(,type . ,re)
-                       '((factory-taxy-waiting . "^ +DECIDE ab-1  Pick a parser \\[\\[elisp:")
+                       `((factory-taxy-waiting . "^ +DECIDE ab-1  Pick a parser \\[\\[elisp:")
                          (factory-taxy-brief . "^ +signed · Goal: Fix the parser\\.$")
-                         (factory-taxy-airtable . "^ +no state · owner none · filed 2026-01-01")
+                         (factory-taxy-airtable . ,(concat "^ +no state · owner none · filed " (factory-triage--time "2026-01-01T00:00:00.000Z")))
                          (factory-taxy-grades . "^ +P1 · drive high · risk low · reward \\? · says deep · Clear bug")
                          (factory-taxy-workspace . "^ +.*api_t4/ @t4-fix · jj: … · … ahead")
                          (factory-taxy-session . "^ +work +T4 factory ticket +stopped")

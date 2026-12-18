@@ -109,8 +109,8 @@ the ticket's \"Agent\" line turns into a warning."
 (defun factory-taxy--cell (column tk)
   (let ((s (pcase column
              ("Ticket" (factory-taxy--ticket-cell tk))
-             ("Filed" (factory-triage--date (plist-get tk :filed_at)))
-             ("Updated" (factory-triage--date (plist-get tk :updated_at)))
+             ("Filed" (factory-triage--time (or (plist-get tk :filed_at) "")))
+             ("Updated" (factory-triage--time (or (plist-get tk :updated_at) "")))
              ("Pri" (if-let* ((p (plist-get tk :priority))) (number-to-string p) "?"))
              ("Drive" (factory-triage--short (plist-get tk :drive)))
              ("Risk" (factory-triage--short (plist-get tk :risk)))
@@ -193,9 +193,9 @@ For text the agent or a ticket's filer wrote."
      (list (list 'factory-taxy-airtable nil
                  (factory-taxy--label "Airtable" (or (plist-get tk :state) "no state")
                                       (concat "owner " (or (plist-get tk :owner) "none"))
-                                      (concat "filed " (factory-triage--date (plist-get tk :filed_at)))
+                                      (concat "filed " (factory-triage--time (or (plist-get tk :filed_at) "")))
                                       (when (plist-get tk :updated_at)
-                                        (concat "updated " (factory-triage--date (plist-get tk :updated_at)))))))
+                                        (concat "updated " (factory-triage--time (plist-get tk :updated_at)))))))
      (list (list 'factory-taxy-grades nil
                  (if (plist-get tk :graded_at)
                      (factory-taxy--label "Grades" (format "P%s" (plist-get tk :priority))
