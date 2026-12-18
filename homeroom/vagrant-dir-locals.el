@@ -1,7 +1,11 @@
 ;;; Directory Local Variables         -*- no-byte-compile: t; -*-
 ;;; For more information see (info "(emacs) Directory Variables")
 
-((ruby-mode . ((eval . (defun vagrant-devenv--send-env-args ()
+(;; (nil . (eval . (add-hook 'inf-ruby-mode-hook
+ ;;                          (lambda ()
+ ;;                            (setq-local robe-port (or (getenv "ROBE_PORT") "33315"))))))
+ ;; (inf-ruby-mode . ((eval . (setq-local robe-port (or (getenv "ROBE_PORT") "33315")))))
+ (ruby-mode . ((eval . (defun vagrant-devenv--send-env-args ()
                          "Return `vagrant ssh' args forwarding the variables `use_age' decrypted.
 AGE_ENV_VARS holds their names; SendEnv carries the values in the ssh
 environment, keeping them out of ps and compile buffers."
