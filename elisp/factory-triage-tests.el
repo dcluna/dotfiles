@@ -487,4 +487,17 @@ every call is pushed onto `calls' as (METHOD PATH BODY)."
         (should (eq (key-binding (kbd "L")) 'factory-triage-artifact-loom))
         (kill-buffer)))))
 
+(ert-deftest factory-triage-test-views-are-merged-without-dupes ()
+  (factory-triage-test--with-db
+    (let ((factory-triage-views '("viwA" "viwB"))
+          (pages `((("viwA") ((records ,(factory-triage-test--record "T1" "A" "") ,(factory-triage-test--record "T2" "B" ""))))
+                   (("viwB") ((records ,(factory-triage-test--record "T2" "B" "") ,(factory-triage-test--record "T3" "C" "")))))))
+      (cl-letf (((symbol-function 'factory-triage--get-page)
+                 (lambda (params) (cadr (assoc (cdr (assoc "view" params)) pages)))))
+        (let ((records (factory-triage--fetch)))
+          (should (equal (mapcar (lambda (r) (alist-get 'id r)) records) '("recT1" "recT2" "recT3")))
+          (factory-triage--merge records t)))
+      (should (equal (mapcar (lambda (tk) (plist-get tk :id)) (factory-triage--select "WHERE in_view ORDER BY id"))
+                     '("T1" "T2" "T3"))))))
+
 ;;; factory-triage-tests.el ends here

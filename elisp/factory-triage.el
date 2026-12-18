@@ -33,7 +33,10 @@
 
 (defcustom factory-triage-base "app28k8NqnFYDV9GY" "Airtable base." :type 'string :group 'factory)
 (defcustom factory-triage-table "tblLpjVgfZL3mJvSs" "Airtable table." :type 'string :group 'factory)
-(defcustom factory-triage-view "viwep3IPmQMiMEtWp" "Airtable view to triage." :type 'string :group 'factory)
+(defcustom factory-triage-views '("viwep3IPmQMiMEtWp"  ; Issues - untriaged
+                                  "viwpJrrgaWAEZR9Qt") ; Issues - recently filed
+  "Airtable views F fetches into the table.  A ticket in several shows once."
+  :type '(repeat string) :group 'factory)
 
 (defcustom factory-triage-grade-command
   '("claude" "-p" "--model" "haiku" "--tools" "" "--strict-mcp-config"
@@ -191,19 +194,21 @@ BODY; return the parsed answer."
   (factory-triage--request "GET" (format "%s/%s" factory-triage-base factory-triage-table) params))
 
 (defun factory-triage--fetch (&optional ids)
-  "Records in `factory-triage-view', or the tickets IDS wherever they are."
+  "Records in `factory-triage-views', or the tickets IDS wherever they are.
+Each record comes once, even when several views hold it."
   (let ((params (append '(("returnFieldsByFieldId" "true"))
-                        (mapcar (lambda (f) (list "fields[]" (symbol-name (cdr f)))) factory-triage--fields)
-                        (if ids
-                            `(("filterByFormula"
-                               ,(format "OR(%s)" (mapconcat (lambda (id) (format "FIND(\"[%s]\",{Ticket ID})" id))
-                                                            ids ","))))
-                          `(("view" ,factory-triage-view)))))
-        records offset)
-    (while (let ((page (factory-triage--get-page (if offset (cons (list "offset" offset) params) params))))
-             (setq records (append records (alist-get 'records page))
-                   offset (alist-get 'offset page))))
-    records))
+                        (mapcar (lambda (f) (list "fields[]" (symbol-name (cdr f)))) factory-triage--fields)))
+        records)
+    (dolist (filter (if ids
+                        `((("filterByFormula"
+                            ,(format "OR(%s)" (mapconcat (lambda (id) (format "FIND(\"[%s]\",{Ticket ID})" id))
+                                                         ids ",")))))
+                      (mapcar (lambda (view) `(("view" ,view))) factory-triage-views)))
+      (let ((params (append params filter)) offset)
+        (while (let ((page (factory-triage--get-page (if offset (cons (list "offset" offset) params) params))))
+                 (setq records (append records (alist-get 'records page))
+                       offset (alist-get 'offset page))))))
+    (seq-uniq records (lambda (a b) (equal (alist-get 'id a) (alist-get 'id b))))))
 
 (defun factory-triage--field (record name)
   (alist-get (alist-get name factory-triage--fields) (alist-get 'fields record)))
@@ -451,7 +456,7 @@ all its recorded PRs are merged."
 
 ;;;###autoload
 (defun factory-triage-fetch ()
-  "Fetch the untriaged view into the table.  No model runs."
+  "Fetch `factory-triage-views' into the table.  No model runs."
   (interactive)
   (factory-triage--fetched (factory-triage--merge (factory-triage--fetch) t)))
 
@@ -590,7 +595,9 @@ extra room is for the sort arrow next to the label."
 (defun factory-triage--summary-line (shown)
   (let ((in-view (caar (sqlite-select (factory-triage--db) "SELECT count(*) FROM tickets WHERE in_view"))))
     (format "%s · %d shown of %d in view · P %s hidden · ? menu"
-            (if factory-triage--only (string-join factory-triage--only " ") "untriaged view")
+            (if factory-triage--only (string-join factory-triage--only " ")
+              (format "%d Airtable view%s" (length factory-triage-views)
+                      (if (cdr factory-triage-views) "s" "")))
             shown in-view (if factory-triage--show-hidden "hides" "shows"))))
 
 (defun factory-triage--goto-ticket (id)
