@@ -76,6 +76,140 @@ the ticket's \"Agent\" line turns into a warning."
                        #'< (taxy-taxys taxy)))
     taxy))
 
+;;;; Sort and filter
+
+(defconst factory-taxy--fields
+  '(("Ticket" . :id) ("Filed" . :filed_at) ("Updated" . :updated_at) ("Pri" . :priority)
+    ("Drive" . :drive) ("Risk" . :risk) ("Reward" . :reward) ("Says" . :action) ("Status" . status)
+    ("State" . :state) ("Type" . :type) ("Owner" . :owner) ("Title" . :title))
+  "Fields S sorts and filters by, and where each comes from.")
+
+(defvar-local factory-taxy--sort nil "(FIELD . DESCENDING) or nil for the default order.")
+(defvar-local factory-taxy--filters nil
+  "Filters, all of which a ticket must pass: (text STRING), (field NAME
+STRING), or (date NAME FROM TO) with ISO strings, either end nil.")
+
+(defun factory-taxy--field (tk name)
+  "TK's NAME field as text."
+  (let ((v (pcase (alist-get name factory-taxy--fields nil nil #'equal)
+             ('status (factory-triage--status tk))
+             (prop (plist-get tk prop)))))
+    (if v (format "%s" v) "")))
+
+(defun factory-taxy--sort-key (tk name)
+  (pcase name
+    ("Pri" (or (plist-get tk :priority) 9))
+    ("Ticket" (string-to-number (substring (plist-get tk :id) 1)))
+    ((or "Drive" "Risk" "Reward") (factory-triage--rank (plist-get tk (alist-get name factory-taxy--fields nil nil #'equal))))
+    (_ (factory-taxy--field tk name))))
+
+(defun factory-taxy--sorted (tickets)
+  "TICKETS in `factory-taxy--sort' order; ties keep the default order."
+  (pcase-let ((`(,name . ,desc) factory-taxy--sort))
+    (if (not name)
+        tickets
+      (seq-sort (lambda (a b)
+                  (let ((ka (factory-taxy--sort-key a name)) (kb (factory-taxy--sort-key b name)))
+                    (when desc (cl-rotatef ka kb))
+                    (if (numberp ka) (< ka kb) (string< ka kb))))
+                tickets))))
+
+(defun factory-taxy--passes-p (tk filter)
+  (pcase filter
+    (`(text ,str)
+     (string-match-p (regexp-quote str)
+                     (mapconcat (lambda (f) (factory-taxy--field tk (car f))) factory-taxy--fields " ")))
+    (`(field ,name ,str) (string-match-p (regexp-quote str) (factory-taxy--field tk name)))
+    (`(date ,name ,from ,to)
+     (let ((v (factory-taxy--field tk name)))
+       (and (not (string-empty-p v))
+            (or (not from) (not (string< v from)))
+            (or (not to) (string< v to)))))))
+
+(defun factory-taxy--filtered (tickets)
+  (let ((case-fold-search t))
+    (seq-filter (lambda (tk) (seq-every-p (lambda (f) (factory-taxy--passes-p tk f)) factory-taxy--filters))
+                tickets)))
+
+(defun factory-taxy--view-line ()
+  "What S has set, for the top line; empty when nothing is."
+  (string-join
+   (delq nil
+         (cons (pcase-let ((`(,name . ,desc) factory-taxy--sort))
+                 (and name (format "sorted by %s %s" name (if desc "↓" "↑"))))
+               (mapcar (lambda (f)
+                         (pcase f
+                           (`(text ,str) (format "\"%s\"" str))
+                           (`(field ,name ,str) (format "%s ~ %s" name str))
+                           (`(date ,name ,from ,to)
+                            (format "%s %s…%s" (downcase name)
+                                    (if from (factory-triage--time from) "")
+                                    (if to (factory-triage--time to) "")))))
+                       factory-taxy--filters)))
+   " · "))
+
+(defun factory-taxy-sort (name)
+  "Sort every group by field NAME; again on the same field reverses it.
+Dates and ticket numbers start newest first, the rest smallest first."
+  (interactive (list (completing-read "Sort by: " (mapcar #'car factory-taxy--fields) nil t)))
+  (setq factory-taxy--sort
+        (if (equal (car factory-taxy--sort) name)
+            (cons name (not (cdr factory-taxy--sort)))
+          (cons name (and (member name '("Filed" "Updated" "Ticket")) t))))
+  (factory-taxy--render))
+
+(defun factory-taxy-sort-default ()
+  "Back to the default order: priority, then latest update."
+  (interactive)
+  (setq factory-taxy--sort nil)
+  (factory-taxy--render))
+
+(defun factory-taxy-filter-text (str)
+  "Show only tickets with STR in any field (case doesn't matter)."
+  (interactive (list (read-string "Text in any field: ")))
+  (unless (string-empty-p str) (push (list 'text str) factory-taxy--filters))
+  (factory-taxy--render))
+
+(defun factory-taxy-filter-field (name str)
+  "Show only tickets whose field NAME contains STR."
+  (interactive (let ((name (completing-read "Field: " (mapcar #'car factory-taxy--fields) nil t)))
+                 (list name (read-string (format "%s contains: " name)))))
+  (unless (string-empty-p str) (push (list 'field name str) factory-taxy--filters))
+  (factory-taxy--render))
+
+(defun factory-taxy--read-day (prompt)
+  "Midnight of a day read with `org-read-date' rules (-7d, mon, 12-01), as
+an ISO UTC string like Airtable's; nil for empty input."
+  (let ((in (read-string prompt)))
+    (unless (string-empty-p in)
+      (format-time-string "%FT%T.000Z" (date-to-time (concat (org-read-date nil nil in) " 00:00")) t))))
+
+(defun factory-taxy-filter-dates (name)
+  "Show only tickets whose date field NAME falls in a window of days.
+Either end may be empty; the last day counts in full."
+  (interactive (list (completing-read "Date: " '("Filed" "Updated") nil t)))
+  (let ((from (factory-taxy--read-day (format "%s from (-7d, 12-01, empty: any): " name)))
+        (to (factory-taxy--read-day (format "%s through (empty: any): " name))))
+    (when to
+      (setq to (format-time-string "%FT%T.000Z" (time-add (date-to-time to) (* 24 3600)) t)))
+    (when (or from to) (push (list 'date name from to) factory-taxy--filters))
+    (factory-taxy--render)))
+
+(defun factory-taxy-filter-filed () "Filed within a window of days." (interactive) (factory-taxy-filter-dates "Filed"))
+(defun factory-taxy-filter-updated () "Updated within a window of days." (interactive) (factory-taxy-filter-dates "Updated"))
+
+(defun factory-taxy-filter-pop ()
+  "Drop the filter added last."
+  (interactive)
+  (pop factory-taxy--filters)
+  (factory-taxy--render))
+
+(defun factory-taxy-filter-clear ()
+  "Drop every filter and the sort."
+  (interactive)
+  (setq factory-taxy--filters nil factory-taxy--sort nil)
+  (factory-taxy--render))
+
 ;;;; Encrypted files, read once per change
 
 (defvar factory-taxy--decrypted (make-hash-table :test #'equal)
@@ -387,13 +521,18 @@ PARSE turns its output into the result; the buffer redraws when it's in."
          (here (magit-section-at))
          (ident (and here (magit-section-ident here)))
          (offset (and here (count-lines (oref here start) (line-beginning-position))))
-         (tickets (factory-triage--visible)))
+         (tickets (factory-taxy--sorted (factory-taxy--filtered (factory-triage--visible)))))
     (erase-buffer)
     (magit-insert-section (factory-taxy-root)
-      (insert (propertize (factory-triage--summary-line (length tickets)) 'face 'shadow) "\n\n")
+      (insert (propertize (factory-triage--summary-line (length tickets)) 'face 'shadow)
+              (let ((view (factory-taxy--view-line)))
+                (if (string-empty-p view) "" (concat "\n" (propertize (concat view "   (S changes, S x clears)") 'face 'warning))))
+              "\n\n")
       (if tickets
           (mapc #'factory-taxy--insert-stage (taxy-taxys (factory-taxy--taxy tickets)))
-        (insert "No tickets here.  F fetches the view.\n")))
+        (insert (if factory-taxy--filters
+                    "No ticket passes the filters.  S x clears them.\n"
+                  "No tickets here.  F fetches the view.\n"))))
     (cond ((when-let* ((section (and ident (magit-get-section ident))))
              (goto-char (oref section start))
              (forward-line offset)
@@ -555,6 +694,7 @@ folder at point.  On the Airtable line, open the record instead."
   "A" #'factory-triage-grade-all
   "i" #'factory-inbox
   "e" #'factory-triage-open-db
+  "S" #'factory-taxy-view
   "?" #'factory-taxy-dispatch)
 
 (define-derived-mode factory-taxy-mode magit-section-mode "Factory-Taxy"
@@ -634,9 +774,24 @@ ticket; RET, o and d act on the line at point, ? shows what they do there.
    ["View"
     ("TAB" "Fold / unfold" magit-section-toggle)
     ("P" "Show / hide parked" factory-triage-toggle-hidden)
+    ("S" "Sort and filter" factory-taxy-view)
     ("g" "Refresh (gr)" revert-buffer)
     ("i" "Inbox" factory-inbox)
     ("e" "Browse the database (sqlite-mode)" factory-triage-open-db)]])
+
+(transient-define-prefix factory-taxy-view ()
+  "Sort and filter every group; the top line shows what's set."
+  [:description (lambda () (let ((v (factory-taxy--view-line))) (if (string-empty-p v) "Default order, no filters" v)))
+   ["Sort"
+    ("s" "By field (again: reverse)" factory-taxy-sort)
+    ("0" "Default order" factory-taxy-sort-default)]
+   ["Filter"
+    ("/" "Text in any field" factory-taxy-filter-text)
+    ("=" "Field contains" factory-taxy-filter-field)
+    ("f" "Filed between days" factory-taxy-filter-filed)
+    ("u" "Updated between days" factory-taxy-filter-updated)
+    ("-" "Drop the last filter" factory-taxy-filter-pop)
+    ("x" "Clear filters and sort" factory-taxy-filter-clear)]])
 
 (provide 'factory-taxy)
 ;;; factory-taxy.el ends here
