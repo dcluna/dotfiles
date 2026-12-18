@@ -969,9 +969,10 @@ be reopened from any of their menus."
   "What `factory-session-menu' shows, worked out once when it opens:
 (:dir :ticket :title :brief :workspace :bookmark :sessions).")
 
-(defun factory--brief-state (dir)
-  "One of `signed', `unsigned' (a brief.org.gpg you didn't sign), `draft', nil."
-  (let ((brief (factory--decrypt-file (expand-file-name "brief.org.gpg" dir))))
+(defun factory--brief-state (dir &optional brief)
+  "One of `signed', `unsigned' (a brief.org.gpg you didn't sign), `draft', nil.
+BRIEF is brief.org.gpg decrypted already, when the caller has it."
+  (let ((brief (or brief (factory--decrypt-file (expand-file-name "brief.org.gpg" dir)))))
     (cond ((and brief (cdr brief)) 'signed)
           (brief 'unsigned)
           ((file-exists-p (expand-file-name "brief-draft.org.gpg" dir)) 'draft))))
@@ -1183,18 +1184,22 @@ SESSION-ID, when given, becomes the conversation's ID (--session-id)."
 
 ;;;; Inbox
 
+(defun factory--waiting (agent mine)
+  "AGENT text's DECIDE/REVIEW/BLOCKED items not answered in MINE,
+your file as `factory--decrypt-file' returns it."
+  (let ((answered (and (cdr mine)
+                       (mapcar #'car (seq-remove (lambda (s) (string-empty-p (cdr s)))
+                                                 (cdr (factory--parse-mine (car mine))))))))
+    (seq-filter (lambda (item)
+                  (and (member (nth 1 item) factory--waiting-keywords)
+                       (not (member (car item) answered))))
+                (factory--agent-items (or agent "")))))
+
 (defun factory--inbox-row (dir)
   (let* ((agent-file (expand-file-name "agent.org.gpg" dir))
          (agent (car (factory--decrypt-file agent-file)))
          (_ (when agent (factory--note-agent-text dir agent)))
-         (mine (factory--decrypt-file (expand-file-name "daniel.org.gpg" dir)))
-         (answered (and (cdr mine)
-                        (mapcar #'car (seq-remove (lambda (s) (string-empty-p (cdr s)))
-                                                  (cdr (factory--parse-mine (car mine)))))))
-         (waiting (seq-filter (lambda (item)
-                                (and (member (nth 1 item) factory--waiting-keywords)
-                                     (not (member (car item) answered))))
-                              (factory--agent-items (or agent ""))))
+         (waiting (factory--waiting agent (factory--decrypt-file (expand-file-name "daniel.org.gpg" dir))))
          (attrs (file-attributes agent-file)))
     (list dir (vector (factory--ticket dir)
                       (string-join

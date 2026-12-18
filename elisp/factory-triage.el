@@ -944,8 +944,11 @@ S sorts by the column at point; column names stay in the header line.
 
 (defvar-local factory-triage--artifacts-dir nil "The ticket folder this buffer lists.")
 
+(defvar-local factory-triage--artifact-function #'vtable-current-object
+  "Returns the artifact at point, a row of `factory--ticket-artifacts'.")
+
 (defun factory-triage--artifact ()
-  (or (vtable-current-object) (user-error "factory: no artifact here")))
+  (or (funcall factory-triage--artifact-function) (user-error "factory: no artifact here")))
 
 (defun factory-triage--artifacts-render ()
   (let* ((inhibit-read-only t)
