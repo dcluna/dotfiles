@@ -42,7 +42,7 @@ pre-commit:
       skip:
         - merge
         - rebase
-      run: mise exec -- oxlint --deny no-unused-vars {staged_files}
+      run: mise exec node@latest -- oxlint --deny no-unused-vars {staged_files}
 
     eslint:
       tags:
