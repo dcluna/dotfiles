@@ -201,7 +201,8 @@ For text the agent or a ticket's filer wrote."
                                                 (if-let* ((bm (plist-get tk :bookmark)))
                                                     (concat " @" (factory-taxy--plain bm 40)) ""))
                                         (when-let* ((stack (plist-get tk :stack)))
-                                          (concat "stack " (factory-taxy--plain stack 60)))))))
+                                          (concat "stack " (factory-taxy--plain stack 60)))
+                                        (factory-taxy--jj tk)))))
      (mapcar (lambda (session)
                (list 'factory-taxy-session session
                      (factory-taxy--label "Session" (let ((factory--menu (list :ticket id)))
@@ -209,7 +210,8 @@ For text the agent or a ticket's filer wrote."
              (factory--ticket-sessions id))
      (mapcar (lambda (pr)
                (list 'factory-taxy-pr pr
-                     (factory-taxy--label "PR" (format "%s#%s" (nth 1 pr) (nth 2 pr)))))
+                     (factory-taxy--label "PR" (format "%s#%s" (nth 1 pr) (nth 2 pr))
+                                          (factory-taxy--pr (car pr)))))
              (factory--ticket-prs id))
      (mapcar (lambda (row)
                (pcase-let ((`(,path ,loom ,label ,kind ,seen) row))
@@ -228,6 +230,95 @@ For text the agent or a ticket's filer wrote."
                                                       (* 3600 factory-taxy-stale-hours))
                                                    (factory--work-session id)
                                                    'warning))))))))))
+
+;;;; Live details: jj and gh, in the background
+
+(defconst factory-taxy--live-ttl 300 "Seconds before a redraw asks jj or gh again.")
+
+(defvar factory-taxy--live (make-hash-table :test #'equal)
+  "KEY -> (STARTED . RESULT) of a jj or gh call.
+RESULT is nil until the first answer, `error' when the call failed.")
+
+(defun factory-taxy--live (key dir command parse)
+  "KEY's cached result; runs COMMAND in DIR when there's none or it's old.
+PARSE turns its output into the result; the buffer redraws when it's in."
+  (let ((hit (gethash key factory-taxy--live)))
+    (when (or (null hit) (> (float-time (time-since (car hit))) factory-taxy--live-ttl))
+      (let ((entry (puthash key (cons (current-time) (cdr hit)) factory-taxy--live))
+            (out (generate-new-buffer " *factory-taxy*"))
+            (default-directory dir))
+        (condition-case nil
+            (make-process
+             :name "factory-taxy" :buffer out :command command :noquery t :connection-type 'pipe
+             :stderr (get-buffer-create " *factory-taxy-stderr*")
+             :sentinel (lambda (proc _)
+                         (unless (process-live-p proc)
+                           (setcdr entry (if (zerop (process-exit-status proc))
+                                             (condition-case nil
+                                                 (funcall parse (with-current-buffer out (buffer-string)))
+                                               (error 'error))
+                                           'error))
+                           (kill-buffer out)
+                           (factory-taxy--redisplay))))
+          (error (kill-buffer out) (setcdr entry 'error)))))
+    (cdr hit)))
+
+(defun factory-taxy--parse-jj-status (out)
+  (if (string-match-p "^Working copy changes:" out) "dirty" "clean"))
+
+(defun factory-taxy--parse-jj-ahead (out)
+  (length (split-string out "\n" t)))
+
+(defun factory-taxy--jj (tk)
+  "\"jj: dirty · 2 ahead\" for TK's workspace, when it's a jj one."
+  (when-let* ((dir (factory--workspace `(("WORKSPACE" . ,(plist-get tk :workspace))))))
+    (let* ((id (plist-get tk :id))
+           (bm (plist-get tk :bookmark))
+           (rev (if (and bm (string-match-p "\\`[A-Za-z0-9_./@-]+\\'" bm)) (format "\"%s\"" bm) "@"))
+           (status (factory-taxy--live (list 'jj-status id) dir '("jj" "status" "--color" "never")
+                                       #'factory-taxy--parse-jj-status))
+           (ahead (factory-taxy--live (list 'jj-ahead id) dir
+                                      (list "jj" "log" "--ignore-working-copy" "--no-graph" "--color" "never"
+                                            "-r" (concat "trunk().." rev) "-T" "change_id.short() ++ \"\\n\"")
+                                      #'factory-taxy--parse-jj-ahead)))
+      (format "jj: %s · %s ahead"
+              (pcase status ('nil "…") ('error "?") (s s))
+              (pcase ahead ('nil "…") ('error "?") (n n))))))
+
+(defun factory-taxy--parse-pr (json)
+  "One line from the JSON of `gh pr view': state, CI checks, review."
+  (let* ((pr (json-parse-string json :object-type 'alist :array-type 'list
+                                :null-object nil :false-object nil))
+         (pass 0) (fail 0) (wait 0))
+    (dolist (check (alist-get 'statusCheckRollup pr))
+      (pcase (or (alist-get 'conclusion check) (alist-get 'state check))
+        ((or "SUCCESS" "NEUTRAL" "SKIPPED") (cl-incf pass))
+        ((or "FAILURE" "ERROR" "CANCELLED" "TIMED_OUT" "ACTION_REQUIRED" "STARTUP_FAILURE") (cl-incf fail))
+        (_ (cl-incf wait))))
+    (string-join
+     (delq nil
+           (list (if (and (alist-get 'isDraft pr) (equal (alist-get 'state pr) "OPEN"))
+                     "draft"
+                   (downcase (or (alist-get 'state pr) "?")))
+                 (when (> (+ pass fail wait) 0)
+                   (string-join (delq nil (list "CI"
+                                                (and (> fail 0) (propertize (format "✗%d" fail) 'face 'error))
+                                                (and (> wait 0) (format "…%d" wait))
+                                                (and (> pass 0) (format "✓%d" pass))))
+                                " "))
+                 (pcase (alist-get 'reviewDecision pr)
+                   ("APPROVED" "approved")
+                   ("CHANGES_REQUESTED" (propertize "changes requested" 'face 'warning))
+                   ("REVIEW_REQUIRED" "review required"))))
+     " · ")))
+
+(defun factory-taxy--pr (url)
+  (pcase (factory-taxy--live (list 'gh url) (expand-file-name "~/")
+                             (list "gh" "pr" "view" url "--json" "state,isDraft,mergedAt,reviewDecision,statusCheckRollup")
+                             #'factory-taxy--parse-pr)
+    ('nil "gh …")
+    ('error "gh ?")
+    (line line)))
 
 ;;;; Buffer
 

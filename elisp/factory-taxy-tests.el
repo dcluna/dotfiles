@@ -86,12 +86,13 @@ Which one?
 
 (defmacro factory-taxy-test--with-everything (&rest body)
   "T4 with a waiting item, signed brief, grades, workspace, session, PR and
-artifact; gpg stubbed.  DECRYPTS counts gpg calls."
+artifact; gpg, jj and gh stubbed.  DECRYPTS counts gpg calls."
   (declare (indent 0))
   `(factory-triage-test--with-db
      (let* ((ws (file-name-as-directory (expand-file-name "ws/api_t4" home)))
             (factory-workspace-roots (list home))
             (factory-taxy--decrypted (make-hash-table :test #'equal))
+            (factory-taxy--live (make-hash-table :test #'equal))
             (decrypts 0)
             (dir (expand-file-name "T4" factory-root)))
        (make-directory (expand-file-name ".jj" ws) t)
@@ -158,9 +159,9 @@ artifact; gpg stubbed.  DECRYPTS counts gpg calls."
                          (factory-taxy-brief . "Brief +signed · Goal: Fix the parser\\.$")
                          (factory-taxy-airtable . "Airtable +no state · owner none · filed 2026-01-01")
                          (factory-taxy-grades . "Grades +P1 · drive high · risk low · reward \\? · says deep · Clear bug")
-                         (factory-taxy-workspace . "Workspace .*api_t4/ @t4-fix$")
+                         (factory-taxy-workspace . "Workspace .*api_t4/ @t4-fix · jj: … · … ahead")
                          (factory-taxy-session . "Session +work +T4 factory ticket +stopped")
-                         (factory-taxy-pr . "PR +homeroom/api#7$")
+                         (factory-taxy-pr . "PR +homeroom/api#7 · gh …")
                          (factory-taxy-artifact . "Artifact +video · Demo · 2026-12-18 · Loom · missing")
                          (factory-taxy-agent . "Agent +updated 0m ago")))
           (should (string-match-p re (alist-get type lines)))))
@@ -311,6 +312,49 @@ artifact; gpg stubbed.  DECRYPTS counts gpg calls."
         (should (equal (factory-taxy-test--groups-shown) (list group "This ticket" "Funnel" "View"))))
       (goto-char (point-min))
       (should (equal (factory-taxy-test--groups-shown) '("Funnel" "View"))))))
+
+;;;; Parsers
+
+(ert-deftest factory-taxy-test-jj-parsers ()
+  (should (equal (factory-taxy--parse-jj-status "The working copy has no changes.\nWorking copy  (@) : x\n") "clean"))
+  (should (equal (factory-taxy--parse-jj-status "Working copy changes:\nM a.rb\nWorking copy  (@) : x\n") "dirty"))
+  (should (= (factory-taxy--parse-jj-ahead "kwnymokxxvkn\nqpvuntsmwlqt\n") 2))
+  (should (= (factory-taxy--parse-jj-ahead "") 0)))
+
+(ert-deftest factory-taxy-test-gh-parser ()
+  (should (equal (factory-taxy--parse-pr "{\"isDraft\":false,\"mergedAt\":\"2026-12-17T17:07:16Z\",\"reviewDecision\":\"APPROVED\",\"state\":\"MERGED\",\"statusCheckRollup\":[]}")
+                 "merged · approved"))
+  (should (equal (substring-no-properties
+                  (factory-taxy--parse-pr "{\"isDraft\":true,\"mergedAt\":null,\"reviewDecision\":\"CHANGES_REQUESTED\",\"state\":\"OPEN\",
+\"statusCheckRollup\":[{\"__typename\":\"CheckRun\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"},
+ {\"__typename\":\"CheckRun\",\"status\":\"IN_PROGRESS\",\"conclusion\":\"\"},
+ {\"__typename\":\"StatusContext\",\"state\":\"FAILURE\"},
+ {\"__typename\":\"StatusContext\",\"state\":\"SUCCESS\"}]}"))
+                 "draft · CI ✗1 …1 ✓2 · changes requested"))
+  (should (equal (factory-taxy--parse-pr "{\"isDraft\":false,\"reviewDecision\":\"\",\"state\":\"CLOSED\",\"statusCheckRollup\":[]}")
+                 "closed")))
+
+(ert-deftest factory-taxy-test-live-details-cached-then-shown ()
+  (let ((factory-taxy--live (make-hash-table :test #'equal))
+        (started 0) sentinel)
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest args)
+                 (cl-incf started)
+                 (setq sentinel (plist-get args :sentinel))
+                 (with-current-buffer (plist-get args :buffer) (insert "a\nb\n"))
+                 'proc))
+              ((symbol-function 'process-live-p) #'ignore)
+              ((symbol-function 'process-exit-status) (lambda (_) 0))
+              ((symbol-function 'factory-taxy--redisplay) #'ignore))
+      (should-not (factory-taxy--live '(k) "/" '("jj") #'factory-taxy--parse-jj-ahead))
+      (should-not (factory-taxy--live '(k) "/" '("jj") #'factory-taxy--parse-jj-ahead))
+      (should (= started 1))
+      (funcall sentinel 'proc "finished\n")
+      (should (= (factory-taxy--live '(k) "/" '("jj") #'factory-taxy--parse-jj-ahead) 2))
+      ;; Old answers are asked again on a redraw, and kept meanwhile.
+      (setcar (gethash '(k) factory-taxy--live) (time-subtract nil 600))
+      (should (= (factory-taxy--live '(k) "/" '("jj") #'factory-taxy--parse-jj-ahead) 2))
+      (should (= started 2)))))
 
 ;;;; Evil and the Spacemacs leader
 
