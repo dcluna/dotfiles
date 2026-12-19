@@ -3042,6 +3042,11 @@ Returns the script output as a string."
 (use-package taxy
   :straight (:type git :host github :repo "alphapapa/taxy.el")
   :ensure t)
+(require 'claude-code-desktop)
+;; A power-off can leave the lock behind; load anyway when its Emacs is gone.
+(setq desktop-load-locked-desktop 'check-pid)
+(desktop-save-mode 1)
+(desktop-read)
 (add-to-list 'load-path "/usr/local/Cellar/mdk/1.3.0/share/mdk/")
 
 (autoload 'mixal-mode "mixal-mode" t)

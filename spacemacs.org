@@ -4876,6 +4876,21 @@ https://github.com/alphapapa/taxy.el#applications
     :ensure t)
 #+end_src
 
+** Desktop (reopen buffers and Claude sessions after a restart)
+
+claude-code-desktop saves each Claude buffer's session id with the
+desktop and resumes it with =claude --resume= on the next start.
+User-config runs after =after-init-hook=, where =desktop-save-mode= would
+read the desktop itself, so read it here.
+
+#+begin_src emacs-lisp
+  (require 'claude-code-desktop)
+  ;; A power-off can leave the lock behind; load anyway when its Emacs is gone.
+  (setq desktop-load-locked-desktop 'check-pid)
+  (desktop-save-mode 1)
+  (desktop-read)
+#+end_src
+
 ** MDK (Mix development kit)
 
    #+begin_src emacs-lisp
