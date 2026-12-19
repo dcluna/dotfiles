@@ -47,8 +47,7 @@ the ticket's \"Agent\" line turns into a warning."
     (cond ((or (plist-get tk :session_id) (plist-get tk :workspace) (member status '("PR" "agent")))
            'working)
           ((member status '("brief" "draft" "researching")) 'brief)
-          ((or (eql 1 (plist-get tk :parked)) (member (plist-get tk :action) '("park" "close")))
-           'hidden)
+          ((factory-triage--hidden-p tk) 'hidden)
           ((eql 1 (plist-get tk :stale)) 'ungraded)
           (t 'graded))))
 
@@ -342,6 +341,7 @@ For text the agent or a ticket's filer wrote."
                                           (format "reward %s" (factory-triage--short (plist-get tk :reward)))
                                           (format "says %s" (plist-get tk :action))
                                           (and (eql 1 (plist-get tk :stale)) "text changed since")
+                                          (when-let* ((o (plist-get tk :overridden))) (concat "yours: " o))
                                           (factory-taxy--plain (plist-get tk :reason) 160))
                    (factory-taxy--label "Grades" "not graded"))))
      (when ws
@@ -687,6 +687,7 @@ folder at point.  On the Airtable line, open the record instead."
   "u" #'factory-taxy-unmark
   "D" #'factory-triage-deep-marked
   "p" #'factory-triage-park
+  "=" #'factory-triage-override
   "P" #'factory-triage-toggle-hidden
   "F" #'factory-triage-fetch
   "f" #'factory-taxy-pull
@@ -770,7 +771,8 @@ ticket; RET, o and d act on the line at point, ? shows what they do there.
     ("m" "Mark for research" factory-taxy-mark)
     ("u" "Unmark" factory-taxy-unmark)
     ("D" "Research marked (agent)" factory-triage-deep-marked)
-    ("p" "Park / unpark" factory-triage-park)]
+    ("p" "Park / unpark" factory-triage-park)
+    ("=" "Override a grade: Pri … Says" factory-triage-override)]
    ["View"
     ("TAB" "Fold / unfold" magit-section-toggle)
     ("P" "Show / hide parked" factory-triage-toggle-hidden)

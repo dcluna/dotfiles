@@ -54,7 +54,7 @@
     (should (eql 1 (factory-triage--get "T1" :priority)))
     (should (equal (factory-triage--get "T1" :model) "haiku"))
     ;; A refetch with the same text keeps them; your decisions sit apart.
-    (factory-triage--decide "T1" "parked" 1)
+    (factory-triage--override "T1" (quote action) "park")
     (factory-triage--merge (list (factory-triage-test--record "T1" "Crash" "boom")) t)
     (should-not (factory-triage--stale-p "T1"))
     (should (eql 1 (factory-triage--get "T1" :parked)))))
@@ -98,7 +98,7 @@
 (ert-deftest factory-triage-test-hides-parked-and-suggested-park ()
   (factory-triage-test--with-db
     (factory-triage--merge (mapcar (lambda (id) (factory-triage-test--record id id "")) '("T1" "T2" "T3")) t)
-    (factory-triage--decide "T2" "parked" 1)
+    (factory-triage--override "T2" (quote action) "park")
     (factory-triage--add-grade "T3" '(:priority 4 :action "close"))
     (with-temp-buffer
       (factory-triage-mode)
@@ -107,6 +107,36 @@
       (should (equal (length (factory-triage--visible)) 3))
       (setq factory-triage--only '("T2"))
       (should (equal (mapcar (lambda (tk) (plist-get tk :id)) (factory-triage--visible)) '("T2"))))))
+
+(ert-deftest factory-triage-test-overrides-beat-the-model ()
+  (factory-triage-test--with-db
+    (factory-triage--merge (list (factory-triage-test--record "T3" "C" "")) t)
+    (factory-triage--add-grade "T3" '(:priority 4 :drive "low" :action "park" :reason "vague"))
+    (with-temp-buffer
+      (factory-triage-mode)
+      (cl-letf (((symbol-function 'factory-triage--id) (lambda () "T3"))
+                ((symbol-function 'factory-triage--redisplay) #'ignore))
+        (should-not (factory-triage--visible))
+        ;; Unparking a ticket the model said to park shows it.
+        (factory-triage-park)
+        (should (equal (mapcar (lambda (tk) (plist-get tk :id)) (factory-triage--visible)) '("T3")))
+        (factory-triage--override "T3" 'priority 1)
+        (factory-triage--override "T3" 'drive "high")
+        ;; A regrade doesn't undo yours.
+        (factory-triage--add-grade "T3" '(:priority 3 :drive "low" :action "park" :reason "still vague"))
+        (let ((tk (factory-triage--ticket "T3")))
+          (should (eql 1 (plist-get tk :priority)))
+          (should (equal "high" (plist-get tk :drive)))
+          (should-not (plist-get tk :action))
+          (should (equal "still vague" (plist-get tk :reason)))
+          (should (equal '("action" "drive" "priority")
+                         (sort (split-string (plist-get tk :overridden)) #'string<))))
+        (factory-triage-park)
+        (should (eql 1 (factory-triage--get "T3" :parked)))
+        (should-not (factory-triage--visible))
+        ;; nil goes back to the model's.
+        (factory-triage--override "T3" 'priority nil)
+        (should (eql 3 (factory-triage--get "T3" :priority)))))))
 
 (ert-deftest factory-triage-test-deep-sends-only-validated-ids ()
   (factory-triage-test--with-db

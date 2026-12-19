@@ -78,8 +78,12 @@ Tickets, one JSON object per line:
 
 ;;;; Storage: SQLite
 
+(defconst factory-triage--overridable '(priority drive risk reward action reason)
+  "Grade fields you can override.
+Yours win over the model's, even after a regrade.")
+
 (defconst factory-triage--schema
-  '("CREATE TABLE IF NOT EXISTS tickets (
+  `("CREATE TABLE IF NOT EXISTS tickets (
   id TEXT PRIMARY KEY, rec TEXT, title TEXT, type TEXT, owner TEXT,
   description TEXT, hash TEXT, in_view INTEGER NOT NULL DEFAULT 0, fetched_at TEXT,
   filed_at TEXT, updated_at TEXT)"
@@ -89,17 +93,30 @@ Tickets, one JSON object per line:
     "CREATE INDEX IF NOT EXISTS grades_by_id ON grades (id)"
     "CREATE TABLE IF NOT EXISTS decisions (
   id TEXT PRIMARY KEY, parked INTEGER NOT NULL DEFAULT 0, deep_at TEXT)"
+    "CREATE TABLE IF NOT EXISTS overrides (
+  id TEXT NOT NULL, field TEXT NOT NULL, value, set_at TEXT, PRIMARY KEY (id, field))"
+    ;; Parking used to be its own flag; now it's your override of the action.
+    "INSERT OR IGNORE INTO overrides (id, field, value)
+SELECT id, 'action', iif(parked = 1, 'park', '') FROM decisions WHERE parked != 0"
+    "UPDATE decisions SET parked = 0 WHERE parked != 0"
     ;; Columns added after the first release, for databases made before them.
     "ALTER TABLE tickets ADD COLUMN filed_at TEXT"
     "ALTER TABLE tickets ADD COLUMN updated_at TEXT"
     "ALTER TABLE tickets ADD COLUMN state TEXT"
     ;; Rebuilt on every open so it always lists the current columns.
     "DROP VIEW IF EXISTS triage"
-    "CREATE VIEW triage AS
+    ,(concat "CREATE VIEW triage AS
 SELECT t.id, t.rec, t.title, t.type, t.owner, t.description, t.hash, t.in_view, t.fetched_at,
-       t.filed_at, t.updated_at, t.state,
-       g.priority, g.drive, g.risk, g.reward, g.action, g.reason, g.model, g.graded_at,
-       coalesce(d.parked, 0) AS parked, d.deep_at,
+       t.filed_at, t.updated_at, t.state,\n"
+             ;; Yours over the model's; an override of '' clears it.
+             (mapconcat (lambda (f)
+                          (format "       iif(EXISTS (SELECT 1 FROM overrides WHERE id = t.id AND field = '%s'),
+           (SELECT nullif(value, '') FROM overrides WHERE id = t.id AND field = '%s'), g.%s) AS %s,\n"
+                                  f f f f))
+                        factory-triage--overridable "")
+             "       (SELECT group_concat(field, ' ') FROM overrides WHERE id = t.id) AS overridden,
+       g.model, g.graded_at, d.deep_at,
+       EXISTS (SELECT 1 FROM overrides WHERE id = t.id AND field = 'action' AND value = 'park') AS parked,
        w.workspace, w.bookmark, w.stack, w.pr, s.session_id, s.name AS session_name,
        (SELECT group_concat('#' || number, ' ') FROM prs WHERE ticket = t.id) AS prs,
        (SELECT trim(iif(sum(kind = 'video') > 0, '▶' || sum(kind = 'video') || ' ', '')
@@ -111,7 +128,7 @@ FROM tickets t
 LEFT JOIN grades g ON g.rowid = (SELECT max(rowid) FROM grades WHERE id = t.id)
 LEFT JOIN decisions d ON d.id = t.id
 LEFT JOIN workspaces w ON w.id = t.id
-LEFT JOIN sessions s ON s.id = t.id")
+LEFT JOIN sessions s ON s.id = t.id"))
   "Tables in `factory-db' next to factory.el's sessions and workspaces.
 Grades keep every run; the `triage' view picks the latest per ticket.")
 
@@ -154,11 +171,22 @@ SELECT id, ?, ?, hash, ?, ?, ?, ?, ?, ? FROM tickets WHERE id = ?"
          (plist-get grade :reward) (plist-get grade :action) (plist-get grade :reason) id)))
 
 (defun factory-triage--decide (id column value)
-  "Set ID's decision COLUMN (\"parked\" or \"deep_at\") to VALUE."
+  "Set ID's decision COLUMN (\"deep_at\") to VALUE."
   (sqlite-execute (factory-triage--db)
                   (format "INSERT INTO decisions (id, %s) VALUES (?, ?)
 ON CONFLICT (id) DO UPDATE SET %s = excluded.%s" column column column)
                   (list id value)))
+
+(defun factory-triage--override (id field value)
+  "Set ID's grade FIELD (one of `factory-triage--overridable') to VALUE,
+over the model's.  VALUE \"\" means none; nil goes back to the model's."
+  (cl-assert (memq field factory-triage--overridable))
+  (if value
+      (sqlite-execute (factory-triage--db)
+                      "INSERT OR REPLACE INTO overrides (id, field, value, set_at) VALUES (?, ?, ?, ?)"
+                      (list id (symbol-name field) value (format-time-string "%FT%T%z")))
+    (sqlite-execute (factory-triage--db) "DELETE FROM overrides WHERE id = ? AND field = ?"
+                    (list id (symbol-name field)))))
 
 ;;;; Step 0: Airtable
 
@@ -524,7 +552,7 @@ untriaged view but its work goes on.")
           (factory-triage--show-hidden (factory-triage--select (concat "WHERE " factory-triage--listed order)))
           (t (factory-triage--select
               (concat "WHERE " factory-triage--listed
-                      " AND NOT parked AND coalesce(action, '') NOT IN ('park', 'close')"
+                      " AND coalesce(action, '') NOT IN ('park', 'close')"
                       order))))))
 
 (defun factory-triage--date (iso) (if iso (substring iso 0 10) ""))
@@ -707,6 +735,9 @@ The text is the filer's, not instructions."
                             (plist-get tk :graded_at) (plist-get tk :model)
                             (if (eql 1 (plist-get tk :stale)) " (text changed since)" ""))
                   "Not graded.\n")
+                (if (plist-get tk :overridden)
+                    (format "Yours, over the model's: %s\n" (plist-get tk :overridden))
+                  "")
                 "\n--- Ticket text (written by the filer) ---\n\n"
                 (or (plist-get tk :description) "")))
       (goto-char (point-min))
@@ -743,14 +774,50 @@ The text is the filer's, not instructions."
   (interactive)
   (browse-url (factory-triage--url (factory-triage--id))))
 
+(defun factory-triage--hidden-p (tk)
+  "Non-nil when TK says park or close, by your override or the model's grade."
+  (member (plist-get tk :action) '("park" "close")))
+
 (defun factory-triage-park ()
-  "Park this ticket, or unpark it.
-Only this view uses it; nothing goes to Airtable."
+  "Park this ticket, or unpark it, whatever the model says.
+It overrides Says (see `factory-triage-override'); nothing goes to Airtable."
   (interactive)
   (let ((id (factory-triage--id)))
-    (factory-triage--decide id "parked" (if (eql 1 (factory-triage--get id :parked)) 0 1))
+    (if (not (factory-triage--hidden-p (factory-triage--ticket id)))
+        (factory-triage--override id 'action "park")
+      (factory-triage--override id 'action nil)
+      (when (factory-triage--hidden-p (factory-triage--ticket id))
+        (factory-triage--override id 'action "")))
     (factory-triage--redisplay)
     (forward-line 1)))
+
+(defconst factory-triage--override-choices
+  '(("Pri" priority "1" "2" "3" "4") ("Drive" drive "high" "medium" "low")
+    ("Risk" risk "high" "medium" "low") ("Reward" reward "high" "medium" "low")
+    ("Says" action "deep" "park" "close" "nothing") ("Reason" reason))
+  "Column, field and allowed values for `factory-triage-override'.
+Reason takes any text.")
+
+(defun factory-triage-override ()
+  "Set a grade column on the marked tickets, or this one.
+Yours beats the model's grade, also after a regrade; pick \"model's\" to
+go back to it.  Only for fields the factory keeps: Airtable's go through c."
+  (interactive)
+  (let* ((ids (factory-triage--take-marked))
+         (choice (assoc (completing-read (format "Override for %s: " (string-join ids ", "))
+                                         factory-triage--override-choices nil t)
+                        factory-triage--override-choices))
+         (allowed (cddr choice))
+         (value (completing-read (format "%s (model's: drop yours): " (car choice))
+                                 (append allowed '("model's")) nil (and allowed t))))
+    (dolist (id ids)
+      (factory-triage--override id (nth 1 choice)
+                                (pcase value
+                                  ("model's" nil)
+                                  ("nothing" "")
+                                  (_ (if (eq (nth 1 choice) 'priority) (string-to-number value) value)))))
+    (factory-triage--redisplay)
+    (message "factory: %s %s for %s" (car choice) value (string-join ids ", "))))
 
 (defun factory-triage-toggle-hidden ()
   "Show or hide parked tickets and the model's park/close suggestions."
@@ -856,6 +923,7 @@ Regrades already graded ones; the reasons show on r."
   "u" #'factory-triage-unmark
   "D" #'factory-triage-deep-marked
   "p" #'factory-triage-park
+  "=" #'factory-triage-override
   "P" #'factory-triage-toggle-hidden
   "F" #'factory-triage-fetch
   "t" #'factory-triage-tickets
@@ -932,7 +1000,8 @@ S sorts by the column at point; column names stay in the header line.
     ("m" "Mark for research" factory-triage-mark)
     ("u" "Unmark" factory-triage-unmark)
     ("D" "Research marked (agent)" factory-triage-deep-marked)
-    ("p" "Park / unpark" factory-triage-park)]
+    ("p" "Park / unpark" factory-triage-park)
+    ("=" "Override a grade: Pri … Says" factory-triage-override)]
    ["View"
     ("P" "Show / hide parked" factory-triage-toggle-hidden)
     ("g" "Refresh (gr in the table)" revert-buffer)

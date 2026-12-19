@@ -12,7 +12,7 @@
                          t)
   (factory-triage--add-grade "T1" '(:priority 2 :drive "high" :action "deep"))
   (factory-triage--add-grade "T3" '(:priority 1 :action "deep"))
-  (factory-triage--decide "T3" "parked" 1)
+  (factory-triage--override "T3" (quote action) "park")
   (factory--record-state "T4" '(("WORKSPACE" . "~/Projects/api_t4") ("BOOKMARK" . "t4-fix")))
   (make-directory (expand-file-name "T5" factory-root) t)
   (factory--write-cipher (expand-file-name "T5/brief-draft.org.gpg" factory-root) "x"))
