@@ -2584,7 +2584,11 @@ _u_pdate
   :after monet
   :ensure t
   ;; :vc (:url "https://github.com/stevemolitor/claude-code.el" :rev :newest)
+  ;; Upstream stays origin; check out my fork's claude-code-desktop, which
+  ;; stacks the desktop restore on the Org session links.
   :straight (:type git :host github :repo "stevemolitor/claude-code.el" :branch "main"
+                   :fork (:repo "dcluna/claude-code.el" :branch "claude-code-desktop"
+                                :remote "my-fork")
                    :files ("*.el" (:exclude "demo.gif")))
   ;; :bind-keymap
   ;; ("C-c c" . claude-code-command-map)
